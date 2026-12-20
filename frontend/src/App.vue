@@ -7,12 +7,14 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { authApi } from './api'
 import ThemeSwitcher from './components/ThemeSwitcher.vue'
 import RouteLoadFailure from './components/RouteLoadFailure.vue'
+import { hasAccessToken } from './utils/email'
 import { routeProfileFailure } from './utils/route-profile-failure'
 import { LOGIN_MESSAGES, synchronizeSession, type LoginReason } from './utils/session'
 
 const route = useRoute()
 const router = useRouter()
 const isLogin = computed(() => route.path === '/login')
+const isPublicNotFound = computed(() => !!route.meta?.standaloneWhenAnonymous && !hasAccessToken())
 const retryingNavigation = ref(false)
 async function retryNavigation() {
   const destination = routeProfileFailure.value
@@ -87,6 +89,9 @@ onBeforeUnmount(() => { viewport?.removeEventListener('change', sizeChanged); wi
     <RouteLoadFailure :retrying="retryingNavigation" @retry="retryNavigation" />
   </div>
   <router-view v-else-if="isLogin" />
+  <main v-else-if="isPublicNotFound" id="main-content" class="route-failure-standalone" tabindex="-1">
+    <router-view />
+  </main>
   <div v-else class="app-shell">
     <a class="skip-link" href="#main-content">跳转到主要内容</a>
     <aside id="main-navigation" ref="drawer" class="side-panel" :class="{ 'is-mobile-open': mobileNavOpen }" :inert="compact && !mobileNavOpen" @keydown="onMenuKey">

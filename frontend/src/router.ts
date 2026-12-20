@@ -29,7 +29,7 @@ const router = createRouter({
     { path: '/emails/:id', name: '邮件详情', component: EmailDetail, meta: { requiresAuth: true } },
     { path: '/tags', name: '标签管理', component: Tags, meta: { requiresAuth: true } },
     { path: '/settings', name: '系统设置', component: Settings, meta: { requiresAuth: true } },
-    { path: '/:pathMatch(.*)*', name: '页面不存在', component: NotFound },
+    { path: '/:pathMatch(.*)*', name: '页面不存在', component: NotFound, meta: { standaloneWhenAnonymous: true } },
   ],
 })
 

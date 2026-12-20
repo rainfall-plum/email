@@ -4,7 +4,7 @@ import ElementPlus, { ElMessage } from 'element-plus'
 import App from '../App.vue'
 import { routeProfileFailure } from '../utils/route-profile-failure'
 import { clearSession, establishSession, TOKEN_KEY } from '../utils/session'
-const route = vi.hoisted(() => ({ path: '/settings', name: '设置' }))
+const route = vi.hoisted(() => ({ path: '/settings', name: '设置', meta: { standaloneWhenAnonymous: false } }))
 const replace = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', async () => { const { reactive } = await import('vue'); const current = reactive(route); return { useRouter: () => ({ replace }), useRoute: () => current } })
 let wrapper: VueWrapper
@@ -32,4 +32,20 @@ it('keeps a protected-route failure visible and rechecks via navigation when ret
   await wrapper.get('button').trigger('click')
   expect(replace).toHaveBeenCalledWith('/mailboxes/4')
   current.name = '设置'
+})
+
+it('does not render administrator navigation on an anonymous unknown URL', async () => {
+  const { useRoute } = await import('vue-router')
+  const current = useRoute() as unknown as typeof route
+  localStorage.removeItem(TOKEN_KEY)
+  current.path = '/missing'
+  current.meta.standaloneWhenAnonymous = true
+  try {
+    await flushPromises()
+    expect(wrapper.find('main#main-content').exists()).toBe(true)
+    expect(wrapper.find('nav[aria-label="主导航"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('退出登录')
+  } finally {
+    current.meta.standaloneWhenAnonymous = false
+  }
 })
