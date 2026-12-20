@@ -237,6 +237,12 @@ def run(repo, out, chrome, only=None):
             case("initial-empty", empty)
             seed()
 
+            from browser_scenario_matrix import register as register_scenario_matrix
+
+            register_scenario_matrix(
+                p, go, btn, dialog, shot, case, requests, sizes, out
+            )
+
             def route_survey():
                 targets = [
                     ("/dashboard", "未读邮件", "overview"),
