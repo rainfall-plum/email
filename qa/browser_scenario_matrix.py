@@ -58,6 +58,36 @@ def register(page, go, btn, dialog, shot, case, requests, sizes, out):
 
     case("matrix-authorized-not-found-retains-navigation", authorized_unknown_route)
 
+    def login_start_and_theme_with_full_storage():
+        base = urlparse(page.url)
+        context = page.context.browser.new_context(viewport={"width": 390, "height": 844})
+        try:
+            context.add_init_script("""
+                window.__anonymousShellSeen = false;
+                new MutationObserver(() => {
+                  if (document.querySelector('.app-shell')) window.__anonymousShellSeen = true;
+                }).observe(document, {subtree: true, childList: true});
+                const nativeSet = Storage.prototype.setItem;
+                Storage.prototype.setItem = function (key, value) {
+                  if (key === 'email_theme_mode') throw new DOMException('Full', 'QuotaExceededError');
+                  return nativeSet.call(this, key, value);
+                };
+            """)
+            view = context.new_page()
+            view.goto(f"{base.scheme}://{base.netloc}/login")
+            expect(view.get_by_role("heading", name="管理员登录")).to_be_visible()
+            assert view.evaluate("window.__anonymousShellSeen") is False
+            view.get_by_role("button", name="页面背景").click()
+            view.get_by_role("button", name="暗色").click()
+            expect(view.locator("html")).to_have_attribute("data-theme", "dark")
+            expect(view.get_by_role("dialog", name="选择页面背景")).to_have_count(0)
+            expect(view.get_by_text("背景已切换，浏览器未保存此设置。")).to_be_visible()
+            view.screenshot(path=out / "matrix-narrow-theme-storage-full.png", animations="disabled")
+        finally:
+            context.close()
+
+    case("matrix-neutral-login-start-and-theme-storage-full", login_start_and_theme_with_full_storage)
+
     def recoverable_loads():
         # The intercepted response represents temporary backend/network failure only.
         # Requests before and after interception reach the real app.

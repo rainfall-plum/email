@@ -88,6 +88,9 @@ onBeforeUnmount(() => { viewport?.removeEventListener('change', sizeChanged); wi
   <div v-if="routeProfileFailure && (!route.name || isLogin)" class="route-failure-standalone">
     <RouteLoadFailure :retrying="retryingNavigation" @retry="retryNavigation" />
   </div>
+  <main v-else-if="!route.name" class="route-failure-standalone" aria-busy="true">
+    <p class="muted" role="status">正在加载邮箱工作台…</p>
+  </main>
   <router-view v-else-if="isLogin" />
   <main v-else-if="isPublicNotFound" id="main-content" class="route-failure-standalone" tabindex="-1">
     <router-view />

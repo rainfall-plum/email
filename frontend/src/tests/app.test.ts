@@ -4,7 +4,7 @@ import ElementPlus, { ElMessage } from 'element-plus'
 import App from '../App.vue'
 import { routeProfileFailure } from '../utils/route-profile-failure'
 import { clearSession, establishSession, TOKEN_KEY } from '../utils/session'
-const route = vi.hoisted(() => ({ path: '/settings', name: '设置', meta: { standaloneWhenAnonymous: false } }))
+const route = vi.hoisted(() => ({ path: '/settings', name: '设置' as string | undefined, meta: { standaloneWhenAnonymous: false } }))
 const replace = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', async () => { const { reactive } = await import('vue'); const current = reactive(route); return { useRouter: () => ({ replace }), useRoute: () => current } })
 let wrapper: VueWrapper
@@ -47,5 +47,18 @@ it('does not render administrator navigation on an anonymous unknown URL', async
     expect(wrapper.text()).not.toContain('退出登录')
   } finally {
     current.meta.standaloneWhenAnonymous = false
+  }
+})
+
+it('shows a neutral startup state until the first route is resolved', async () => {
+  const { useRoute } = await import('vue-router')
+  const current = useRoute() as unknown as typeof route
+  current.name = undefined
+  try {
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toContain('正在加载邮箱工作台')
+    expect(wrapper.find('.app-shell').exists()).toBe(false)
+  } finally {
+    current.name = '设置'
   }
 })
