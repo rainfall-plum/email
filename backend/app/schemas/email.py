@@ -1,6 +1,6 @@
-from datetime import datetime
-
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.dates import UtcStoredDateTime
 
 
 class AttachmentResponse(BaseModel):
@@ -25,8 +25,8 @@ class EmailResponse(BaseModel):
     body_html: str | None
     verification_code: str | None
     is_read: bool
-    message_date: datetime | None
-    received_at: datetime
+    message_date: UtcStoredDateTime | None
+    received_at: UtcStoredDateTime
     attachments: list[AttachmentResponse] = Field(default_factory=list)
 
 
@@ -39,4 +39,4 @@ class EmailSummaryResponse(BaseModel):
     subject: str | None
     verification_code: str | None
     is_read: bool
-    received_at: datetime
+    received_at: UtcStoredDateTime

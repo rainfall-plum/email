@@ -2,6 +2,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.dates import UtcStoredDateTime
+
 
 class MailboxCreateRequest(BaseModel):
     local_part: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9]+$")
@@ -30,7 +32,7 @@ class MailboxResponse(BaseModel):
     tag_ids: list[int] = Field(default_factory=list)
     email_count: int = 0
     unread_count: int = 0
-    latest_email_at: datetime | None = None
+    latest_email_at: UtcStoredDateTime | None = None
 
 
 class MailboxPageResponse(BaseModel):

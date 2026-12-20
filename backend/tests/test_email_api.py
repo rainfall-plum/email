@@ -26,6 +26,7 @@ def test_email_list_and_detail_marks_unread_as_read(tmp_path, monkeypatch):
     db.add_all([admin, mailbox])
     db.flush()
     mailbox_id = mailbox.id
+    received_at = datetime(2026, 1, 2, 12, 34, 56, tzinfo=timezone.utc)
     email = Email(
             mailbox_id=mailbox.id,
             sender="sender@example.net",
@@ -34,7 +35,8 @@ def test_email_list_and_detail_marks_unread_as_read(tmp_path, monkeypatch):
             body_text="829301",
             body_html="<p>829301</p>",
             is_read=False,
-            received_at=datetime.now(timezone.utc),
+            received_at=received_at,
+            message_date=received_at,
         )
     db.add(email)
     db.flush()
@@ -71,10 +73,20 @@ def test_email_list_and_detail_marks_unread_as_read(tmp_path, monkeypatch):
             assert listing.status_code == 200
             email_id = listing.json()[0]["id"]
             assert listing.json()[0]["is_read"] is False
+            assert listing.json()[0]["received_at"] == "2026-01-02T12:34:56Z"
+            assert listing.json()[0]["message_date"] == "2026-01-02T12:34:56Z"
+
+            summary = client.get(f"/api/mailboxes/{mailbox_id}/email-summaries", headers=headers)
+            assert summary.status_code == 200
+            assert summary.json()[0]["received_at"] == "2026-01-02T12:34:56Z"
+            mailboxes = client.get("/api/mailboxes", headers=headers)
+            assert mailboxes.status_code == 200
+            assert mailboxes.json()["items"][0]["latest_email_at"] == "2026-01-02T12:34:56Z"
 
             detail = client.get(f"/api/emails/{email_id}", headers=headers)
             assert detail.status_code == 200
             assert detail.json()["is_read"] is True
+            assert detail.json()["received_at"] == "2026-01-02T12:34:56Z"
             assert detail.json()["body_html"] == "<p>829301</p>"
             assert detail.json()["attachments"][0]["original_name"] == "verification.txt"
             download = client.get(
