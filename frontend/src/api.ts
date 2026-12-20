@@ -2,7 +2,7 @@ import axios from 'axios'
 import { clearSession, establishSession, isAuthFailure } from './utils/session'
 import type { OutboundDraft, OutboundEmail } from './types'
 
-import type { Attachment, DashboardStats, EmailItem, Mailbox, MailboxPage, SystemSetting, Tag } from './types'
+import type { Attachment, DashboardStats, EmailItem, EmailSummary, Mailbox, MailboxPage, SystemSetting, Tag } from './types'
 
 export function isRequestCanceled(error: unknown): boolean {
   return Boolean(
@@ -119,7 +119,7 @@ export const mailboxApi = {
   },
   async update(id: number, payload: Partial<Mailbox>) { return (await api.put<Mailbox>(`/mailboxes/${id}`, payload)).data },
   async remove(id: number) { await api.delete(`/mailboxes/${id}`) },
-  async emails(id: number, signal?: AbortSignal) { return (await api.get<EmailItem[]>(`/mailboxes/${id}/emails`, signal ? { signal } : undefined)).data },
+  async emails(id: number, signal?: AbortSignal) { return (await api.get<EmailSummary[]>(`/mailboxes/${id}/email-summaries`, signal ? { signal } : undefined)).data },
 }
 
 export const emailApi = {

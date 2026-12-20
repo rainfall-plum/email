@@ -6,14 +6,15 @@ import { ElMessage } from 'element-plus'
 
 import { emailApi, getApiErrorMessage, isRequestCanceled } from '../api'
 import type { EmailItem } from '../types'
+import LoadNotice from '../components/LoadNotice.vue'
 import { formatDate } from '../utils/email'
 
 const route = useRoute(); const router = useRouter(); const email = ref<EmailItem | null>(null); const loading = ref(false)
 const downloadingIds = ref<Set<number>>(new Set())
-const loadError = ref(false)
+const loadError = ref('')
 let loadSequence = 0
 let loadController: AbortController | undefined
-async function load() { const sequence = ++loadSequence; loadController?.abort(); loadController = new AbortController(); loading.value = true; loadError.value = false; try { const next = await emailApi.get(Number(route.params.id), loadController.signal); if (sequence === loadSequence) email.value = next } catch (error) { if (sequence === loadSequence && !isRequestCanceled(error)) { email.value = null; loadError.value = true; if (!isAuthFailure(error)) ElMessage.error(getApiErrorMessage(error, '邮件详情加载失败')) } } finally { if (sequence === loadSequence) loading.value = false } }
+async function load() { const sequence = ++loadSequence; loadController?.abort(); loadController = new AbortController(); loading.value = true; loadError.value = ''; email.value = null; try { const next = await emailApi.get(Number(route.params.id), loadController.signal); if (sequence === loadSequence) email.value = next } catch (error) { if (sequence === loadSequence && !isRequestCanceled(error)) { email.value = null; if (!isAuthFailure(error)) loadError.value = getApiErrorMessage(error, '邮件详情加载失败，请检查连接后重试。') } } finally { if (sequence === loadSequence) loading.value = false } }
 function formatSize(size: number) { return size < 1024 ? `${size} B` : `${(size / 1024).toFixed(1)} KB` }
 async function downloadAttachment(id: number, filename: string) {
   if (downloadingIds.value.has(id)) return
@@ -26,11 +27,19 @@ async function downloadAttachment(id: number, filename: string) {
   } catch (error) { if (!isAuthFailure(error)) ElMessage.error('附件下载失败') } finally { const next = new Set(downloadingIds.value); next.delete(id); downloadingIds.value = next }
 }
 function goBack() { router.push(email.value ? `/mailboxes/${email.value.mailbox_id}` : '/mailboxes') }
-watch(() => route.params.id, load)
+watch(() => route.params.id, () => { if (route.path.startsWith('/emails/')) void load() })
 onMounted(load)
 onBeforeUnmount(() => { loadSequence++; loadController?.abort() })
 </script>
 
 <template>
-  <div v-loading="loading"><div class="page-heading"><div><el-button link @click="goBack">返回邮箱</el-button><h1 class="detail-title">邮件详情</h1></div></div><el-result v-if="loadError" icon="error" title="邮件详情暂时无法加载" sub-title="请检查网络后重试"><template #extra><el-button type="primary" :loading="loading" @click="load">重新加载</el-button><el-button @click="goBack">返回邮箱</el-button></template></el-result><el-card v-else-if="email" class="panel-card"><el-descriptions :column="2" :border="true" class="email-meta"><el-descriptions-item label="发件人">{{ email.sender }}</el-descriptions-item><el-descriptions-item label="收件人">{{ email.receiver }}</el-descriptions-item><el-descriptions-item label="主题">{{ email.subject || '无主题' }}</el-descriptions-item><el-descriptions-item label="验证码"><span v-if="email.verification_code" class="code-chip">{{ email.verification_code }}</span><span v-else class="muted">未识别</span></el-descriptions-item><el-descriptions-item label="接收时间">{{ formatDate(email.received_at) }}</el-descriptions-item></el-descriptions><el-divider /><h3>纯文本正文</h3><div v-if="email.body_text" class="detail-content">{{ email.body_text }}</div><p v-else class="muted">这封邮件没有可显示的纯文本正文。</p><template v-if="email.attachments.length"><h3>附件</h3><el-table :data="email.attachments"><el-table-column prop="original_name" label="文件名" /><el-table-column prop="mime_type" label="类型" /><el-table-column label="大小"><template #default="{ row }">{{ formatSize(row.file_size) }}</template></el-table-column><el-table-column label="操作"><template #default="{ row }"><el-button link type="primary" :loading="downloadingIds.has(row.id)" :disabled="downloadingIds.size > 0 && !downloadingIds.has(row.id)" @click="downloadAttachment(row.id, row.original_name)">下载</el-button></template></el-table-column></el-table></template></el-card></div>
+  <button class="back-link" type="button" @click="goBack">‹ 返回邮箱</button>
+  <div class="page-heading"><h1>{{ email ? email.subject || '无主题' : '邮件详情' }}</h1></div>
+  <LoadNotice v-if="loadError" :message="loadError" :busy="loading" @retry="load" />
+  <p v-else-if="loading" role="status" class="muted">正在加载邮件…</p>
+  <article v-else-if="email" class="reading-pane">
+    <dl class="outbound-details email-meta"><dt>发件人</dt><dd>{{ email.sender }}</dd><dt>收件人</dt><dd>{{ email.receiver }}</dd><dt>接收时间</dt><dd>{{ formatDate(email.received_at) }}</dd><template v-if="email.verification_code"><dt>验证码</dt><dd><span class="code-chip">{{ email.verification_code }}</span></dd></template></dl>
+    <section aria-label="纯文本正文"><div v-if="email.body_text" class="detail-content">{{ email.body_text }}</div><p v-else class="muted">这封邮件没有可显示的纯文本正文。</p></section>
+    <section v-if="email.attachments.length" class="attachments"><h2>附件（{{ email.attachments.length }}）</h2><div v-for="file in email.attachments" :key="file.id" class="attachment-row"><div class="row-primary"><strong>{{ file.original_name }}</strong><div class="row-meta">{{ file.mime_type }} · {{ formatSize(file.file_size) }}</div></div><el-button :loading="downloadingIds.has(file.id)" :disabled="downloadingIds.size > 0 && !downloadingIds.has(file.id)" :aria-label="'下载 ' + file.original_name" @click="downloadAttachment(file.id, file.original_name)">下载</el-button></div></section>
+  </article>
 </template>

@@ -47,13 +47,13 @@ onMounted(load)
   <div class="page-heading"><div><h1>发送邮件</h1><p>仅支持纯文本，不支持 HTML 和附件。每封邮件仅限一个收件人。</p></div></div>
   <el-card class="panel-card compose-card" shadow="never" v-loading="loading">
     <el-result v-if="loadError" icon="error" title="发件邮箱加载失败"><template #extra><el-button @click="load">重新加载</el-button></template></el-result>
-    <el-empty v-else-if="!loading && !options.length" description="暂无系统邮箱，请先创建邮箱" />
-    <el-form v-else :model="draft" label-position="top" :disabled="submitting || !!pending" @submit.prevent="submit">
-      <el-form-item label="发件人" prop="sender_mailbox_id" :error="errors.sender_mailbox_id"><el-select v-model="draft.sender_mailbox_id" filterable placeholder="选择系统已有邮箱" class="w-full"><el-option v-for="item in options" :key="item.id" :label="item.email_address" :value="item.id" /></el-select></el-form-item>
-      <el-form-item label="收件人" prop="recipient" :error="errors.recipient"><el-input v-model="draft.recipient" maxlength="254" placeholder="一个外部邮箱地址" /></el-form-item>
-      <el-form-item label="主题" prop="subject" :error="errors.subject"><el-input v-model="draft.subject" maxlength="200" show-word-limit /></el-form-item>
-      <el-form-item label="纯文本正文" prop="body_text" :error="errors.body_text"><el-input v-model="draft.body_text" type="textarea" :rows="10" maxlength="100000" show-word-limit /></el-form-item>
-      <p v-if="pending && !submitting" role="status">上次提交结果未确认，表单已锁定。请点击“确认原任务”，使用相同提交标识安全查询或重试。</p>
+    <div v-else-if="!loading && !options.length" class="empty-line"><p>还没有发件邮箱。</p><el-button type="primary" @click="router.push('/mailboxes')">前往邮箱管理</el-button></div>
+    <el-form v-else :model="draft" label-position="top" @submit.prevent="submit">
+      <el-form-item label="发件人" prop="sender_mailbox_id" :error="errors.sender_mailbox_id"><el-select :disabled="loading || submitting || !!pending" v-model="draft.sender_mailbox_id" filterable placeholder="选择系统已有邮箱" class="w-full"><el-option v-for="item in options" :key="item.id" :label="item.email_address" :value="item.id" /></el-select></el-form-item>
+      <el-form-item label="收件人" prop="recipient" :error="errors.recipient"><el-input :disabled="submitting || !!pending" v-model="draft.recipient" maxlength="254" placeholder="一个外部邮箱地址" /></el-form-item>
+      <el-form-item label="主题" prop="subject" :error="errors.subject"><el-input :disabled="submitting || !!pending" v-model="draft.subject" maxlength="200" show-word-limit /></el-form-item>
+      <el-form-item label="纯文本正文" prop="body_text" :error="errors.body_text"><el-input :disabled="submitting || !!pending" v-model="draft.body_text" type="textarea" :rows="10" maxlength="100000" show-word-limit /></el-form-item>
+      <p v-if="pending && !submitting" role="status">上次提交结果未确认，表单已锁定。请点击“确认原任务”。不会创建第二个任务。</p>
       <div class="page-actions"><el-button type="primary" native-type="submit" :loading="submitting" :disabled="loading || loadError || !options.length">{{ pending ? '确认原任务' : '提交发送' }}</el-button><el-button native-type="button" :disabled="submitting" @click="router.push('/outbound')">取消</el-button></div>
     </el-form>
   </el-card>

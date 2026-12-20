@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { isAuthFailure } from '../utils/session'
-import { onMounted, onBeforeUnmount, ref } from 'vue'
+import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import LoadNotice from '../components/LoadNotice.vue'
 import { outboundApi, getApiErrorMessage, isRequestCanceled } from '../api'
 import type { OutboundEmail, OutboundStatus } from '../types'
 import { formatDate } from '../utils/email'
@@ -13,9 +14,12 @@ const rows = ref<OutboundEmail[]>([]); const total = ref(0); const page = ref(1)
 const status = ref('all'); const sort = ref('created_desc'); const loading = ref(false); const error = ref(false)
 const selected = ref<OutboundEmail | null>(null); const dialog = ref(false); const detailLoading = ref(false); const detailError = ref(false)
 const detailId = ref<number | null>(null); const retrying = ref<number | null>(null)
-let timer: ReturnType<typeof setInterval> | undefined; let generation = 0; let listController: AbortController | undefined; let detailController: AbortController | undefined
+let enabled = false; let pending = false; let detailGeneration = 0
+let timer: ReturnType<typeof setTimeout> | undefined; let generation = 0; let listController: AbortController | undefined; let detailController: AbortController | undefined
 function sameRows(a: OutboundEmail[], b: OutboundEmail[], totalA: number, totalB: number) { return totalA === totalB && a.length === b.length && a.every((row, i) => { const next = b[i]; return next && row.id === next.id && row.updated_at === next.updated_at && row.status === next.status && row.attempt_count === next.attempt_count && row.last_error === next.last_error && row.next_attempt_at === next.next_attempt_at }) }
 async function load(background = false) {
+  if (background && (pending || dialog.value || document.hidden)) return
+  clearTimeout(timer); pending = true
   const request = ++generation
   listController?.abort()
   listController = new AbortController()
@@ -25,15 +29,20 @@ async function load(background = false) {
     if (request !== generation) return
     if (!sameRows(rows.value, data.items, total.value, data.total)) { rows.value = data.items; total.value = data.total }
     error.value = false
-  } catch (cause) { if (request === generation && !isRequestCanceled(cause)) error.value = true } finally { if (request === generation) loading.value = false }
+  } catch (cause) { if (request === generation && !isRequestCanceled(cause)) error.value = true } finally { if (request === generation) { loading.value = false; pending = false; schedule() } }
 }
-function filter() { page.value = 1; load() }
+function filter() { if (page.value !== 1) page.value = 1; else void load() }
+function pageSizeChanged(size: number) { pageSize.value = size; page.value = 1 }
+watch([page, pageSize], () => { void load() })
+function schedule() { clearTimeout(timer); if (enabled && !document.hidden && !dialog.value && !pending) timer = setTimeout(() => { void load(true) }, 5000) }
+function visibilityChanged() { clearTimeout(timer); if (!document.hidden && !dialog.value && !pending) void load(true) }
 async function details(id: number) {
-  if (detailLoading.value) return
+  if (detailLoading.value && dialog.value && detailId.value === id) return
+  const mine = ++detailGeneration
   detailController?.abort()
   detailController = new AbortController()
   detailId.value = id; dialog.value = true; selected.value = null; detailLoading.value = true; detailError.value = false
-  try { selected.value = await outboundApi.get(id, detailController.signal) } catch (cause) { if (!isRequestCanceled(cause)) detailError.value = true } finally { detailLoading.value = false }
+  try { const data = await outboundApi.get(id, detailController.signal); if (mine === detailGeneration) selected.value = data } catch (cause) { if (mine === detailGeneration && !isRequestCanceled(cause)) detailError.value = true } finally { if (mine === detailGeneration) detailLoading.value = false }
 }
 async function retry(row: OutboundEmail) {
   if (retrying.value !== null) return
@@ -44,28 +53,34 @@ async function retry(row: OutboundEmail) {
     if (dialog.value && detailId.value === row.id) await details(row.id)
   } catch (e) { if (!isAuthFailure(e)) ElMessage.error(getApiErrorMessage(e, '重试失败，请刷新记录后重试')) } finally { retrying.value = null }
 }
-onMounted(() => { load(); timer = setInterval(() => { if (!loading.value && !document.hidden && !dialog.value) void load(true) }, 5000) })
-onBeforeUnmount(() => { generation++; clearInterval(timer); listController?.abort(); detailController?.abort() })
+watch(dialog, value => {
+  if (value) clearTimeout(timer)
+  else { ++detailGeneration; detailController?.abort(); detailLoading.value = false; schedule() }
+})
+onMounted(() => { enabled = true; void load(); document.addEventListener('visibilitychange', visibilityChanged) })
+onBeforeUnmount(() => { enabled = false; generation++; detailGeneration++; clearTimeout(timer); listController?.abort(); detailController?.abort(); document.removeEventListener('visibilitychange', visibilityChanged) })
 </script>
 
 <template>
-  <div class="page-heading"><div><h1>发送记录</h1><p>最多尝试5次，失败后依次间隔1、5、15、30分钟。已交给 Postfix 不代表收件人已收到。</p></div><div class="page-actions"><el-button :loading="loading" @click="load">刷新</el-button><el-button type="primary" @click="router.push('/outbound/new')">发送邮件</el-button></div></div>
-  <el-card class="panel-card filter-card" shadow="never"><el-form class="filter-grid outbound-filter-grid" label-position="left"><el-form-item label="发送状态"><el-select v-model="status" @change="filter"><el-option label="全部状态" value="all" /><el-option v-for="(label, key) in labels" :key="key" :label="label" :value="key" /></el-select></el-form-item><el-form-item label="创建时间排序"><el-select v-model="sort" @change="filter"><el-option label="最新创建优先" value="created_desc" /><el-option label="最早创建优先" value="created_asc" /></el-select></el-form-item></el-form></el-card>
-  <el-card class="panel-card" shadow="never">
-    <el-result v-if="error" icon="error" title="发送记录加载失败"><template #extra><el-button @click="load">重新加载</el-button></template></el-result>
-    <el-table v-else v-loading="loading" :data="rows" empty-text="暂无发送记录">
-      <el-table-column prop="sender" label="发件人" min-width="210" show-overflow-tooltip />
-      <el-table-column prop="recipient" label="收件人" min-width="210" show-overflow-tooltip />
-      <el-table-column prop="subject" label="主题" min-width="200" show-overflow-tooltip />
-      <el-table-column label="状态" width="150"><template #default="{ row }"><el-tag :type="row.status === 'failed' ? 'danger' : row.status === 'sent' ? 'success' : 'info'">{{ labels[row.status as OutboundStatus] }}</el-tag></template></el-table-column>
-      <el-table-column label="尝试次数" width="100"><template #default="{ row }">{{ row.attempt_count }}/{{ row.max_attempts }}</template></el-table-column>
-      <el-table-column label="创建时间" min-width="185"><template #default="{ row }">{{ formatDate(row.created_at) }}</template></el-table-column>
-      <el-table-column label="下次重试" min-width="185"><template #default="{ row }">{{ formatDate(row.next_attempt_at) }}</template></el-table-column>
-      <el-table-column prop="last_error" label="失败原因" min-width="220" show-overflow-tooltip />
-      <el-table-column label="操作" width="155" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="details(row.id)">详情</el-button><el-button v-if="row.status === 'failed'" link type="warning" :loading="retrying === row.id" :disabled="retrying !== null || row.attempt_count >= row.max_attempts" :title="row.attempt_count >= row.max_attempts ? '已达到5次上限' : '重新尝试发送'" @click="retry(row)">重试</el-button></template></el-table-column>
-    </el-table>
-    <div class="table-footer"><span class="muted">共 {{ total }} 封 · 每5秒检查状态</span><el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="total" :page-sizes="[10, 20, 50, 100]" layout="sizes, prev, pager, next" prev-text="上一页" next-text="下一页" @current-change="load" @size-change="filter" /></div>
-  </el-card>
+  <div class="page-heading"><h1>发送记录</h1><div class="page-actions"><el-button :loading="loading" @click="load()">刷新</el-button><el-button type="primary" @click="router.push('/outbound/new')">发送邮件</el-button></div></div>
+  <div class="list-toolbar">
+    <el-select v-model="status" aria-label="发送状态" class="sort-field" @change="filter"><el-option label="全部状态" value="all" /><el-option v-for="(label, key) in labels" :key="key" :label="label" :value="key" /></el-select>
+    <el-select v-model="sort" aria-label="创建时间排序" class="sort-field" @change="filter"><el-option label="最新创建优先" value="created_desc" /><el-option label="最早创建优先" value="created_asc" /></el-select>
+  </div>
+  <LoadNotice v-if="error" message="发送记录更新失败。已有记录保留，请检查连接后重试。" :busy="loading" @retry="load()" />
+  <section class="records" aria-label="发送任务" :aria-busy="loading">
+    <div class="directory-head outbound-row"><span>主题 / 收件人</span><span>发送状态</span><span>创建时间</span><span>操作</span></div>
+    <article v-for="row in rows" :key="row.id" class="directory-row outbound-row">
+      <div class="row-primary"><strong class="outbound-subject">{{ row.subject || '无主题' }}</strong><div class="row-meta">{{ row.recipient }}</div></div>
+      <div class="status-cell" :class="{ 'failed-status': row.status === 'failed' }"><span>{{ labels[row.status as OutboundStatus] }}</span>
+        <small v-if="row.status === 'failed'">{{ row.last_error || '未提供失败原因' }} · {{ row.attempt_count }}/{{ row.max_attempts }} 次</small><small v-if="row.status === 'retrying'">下次 {{ formatDate(row.next_attempt_at) }}</small></div>
+      <time class="date-cell">{{ formatDate(row.created_at) }}</time>
+      <div class="record-actions"><el-button link type="primary" @click="details(row.id)">详情</el-button><el-button v-if="row.status === 'failed'" link :loading="retrying === row.id" :disabled="retrying !== null || row.attempt_count >= row.max_attempts" :title="row.attempt_count >= row.max_attempts ? '已达到重试上限' : '重新尝试发送'" @click="retry(row)">重试</el-button></div>
+    </article>
+    <p v-if="!rows.length && !error" class="empty-line">{{ loading ? '正在加载发送记录…' : status === 'all' ? '还没有发送记录。提交邮件后可在这里查看进度。' : '当前筛选下没有发送记录。' }}</p>
+    <div class="table-footer"><span class="muted">共 {{ total }} 封 · 每 5 秒检查状态</span><el-pagination v-model:current-page="page" :page-size="pageSize" :total="total" :page-sizes="[10, 20, 50, 100]" :pager-count="5" layout="sizes, prev, pager, next" @update:page-size="pageSizeChanged" /></div>
+    <p class="overview-note">已交给 Postfix 不代表收件人已收到。最多尝试 5 次，失败后依次间隔 1、5、15、30 分钟重试。</p>
+  </section>
   <el-dialog v-model="dialog" title="发送详情" width="min(760px, 94vw)">
     <div v-loading="detailLoading">
       <el-result v-if="detailError" icon="error" title="详情加载失败"><template #extra><el-button @click="details(detailId!)">重新加载</el-button></template></el-result>

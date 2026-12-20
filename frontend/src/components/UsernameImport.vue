@@ -5,6 +5,8 @@ import { getApiErrorMessage, mailboxApi, type ImportResult } from '../api'
 import { IMPORT_EXAMPLE, parseImport, validateImportFile } from '../utils/importUsernames'
 import { isAuthFailure } from '../utils/session'
 
+defineProps<{ externalTrigger?: boolean }>()
+defineExpose({ open })
 const emit = defineEmits<{ imported: [] }>()
 const visible = ref(false)
 const file = ref<File | null>(null)
@@ -57,7 +59,7 @@ function poolCount(reason: string) { return result.value?.rejected_usernames.fil
 </script>
 
 <template>
-  <el-button @click="open">上传用户名 JSON</el-button>
+  <el-button v-if="!externalTrigger" @click="open">上传用户名 JSON</el-button>
   <el-dialog v-model="visible" title="上传用户名 JSON" width="min(760px, calc(100vw - 32px))" :close-on-click-modal="!busy && !checking" :close-on-press-escape="!busy && !checking" :show-close="!busy && !checking" :before-close="(done: () => void) => { if (!busy && !checking) done() }">
     <div class="import-modal-content">
       <p id="import-rules" class="import-intro">文件仅包含 <code>usernames</code> 字段（用户名字符串数组）。最多 1000 个用户名，文件不超过 1 MiB，使用 UTF-8 编码。用户名长度 1–64 位，只允许小写字母和数字，不能含空格。域名由系统配置决定。</p>
@@ -73,6 +75,6 @@ function poolCount(reason: string) { return result.value?.rejected_usernames.fil
       <p class="muted">已在用户名池：{{ poolCount('already_available') }}。失败条目会跳过，其余有效用户名已保存，批量生成时才会创建邮箱。</p>
       <el-table v-if="result.rejected_usernames.length" :data="result.rejected_usernames" max-height="280" aria-label="失败用户名及原因"><el-table-column label="用户名" min-width="150"><template #default="{ row }"><span class="rejected-name">{{ displayName(row.username) }}</span></template></el-table-column><el-table-column prop="reason" label="分类" min-width="150" /><el-table-column prop="message" label="失败原因" min-width="230" /></el-table>
     </section>
-    <template #footer><el-button :disabled="busy || checking" @click="reset">重新上传</el-button><el-button :disabled="busy" @click="visible = false">关闭</el-button><el-button type="primary" :loading="busy" :disabled="!file || checking" @click="submit">开始导入</el-button></template>
+    <template #footer><el-button :disabled="busy || checking" @click="reset">重新上传</el-button><el-button :disabled="busy || checking" @click="visible = false">关闭</el-button><el-button type="primary" :loading="busy" :disabled="!file || checking || !!result" @click="submit">开始导入</el-button></template>
   </el-dialog>
 </template>

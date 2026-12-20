@@ -4,24 +4,152 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { isAuthFailure } from '../utils/session'
 import { getApiErrorMessage, isRequestCanceled, mailboxApi, tagApi } from '../api'
-import type { EmailItem, Mailbox, Tag } from '../types'
+import type { EmailSummary, Mailbox, Tag } from '../types'
 import { formatDate } from '../utils/email'
-const route = useRoute(); const router = useRouter(); const mailboxId = computed(() => Number(route.params.id))
-const mailbox = ref<Mailbox | null>(null); const emails = ref<EmailItem[]>([]); const tags = ref<Tag[]>([]); const selectedTagIds = ref<number[]>([])
-const loading = ref(false); const loadError = ref(false); const savingTags = ref(false); const deleting = ref(false); const copying = ref(false); const hasNew = ref(false)
-let sequence = 0; let timer: ReturnType<typeof setTimeout> | undefined; let inFlight = false; let disposed = false
-let loadController: AbortController | undefined; let pollController: AbortController | undefined
-function sameEmails(a: EmailItem[], b: EmailItem[]) { return a.length === b.length && a.every((item, i) => item.id === b[i]?.id && item.received_at === b[i]?.received_at && item.is_read === b[i]?.is_read && item.verification_code === b[i]?.verification_code) }
-async function load(initial = true) { const current = ++sequence; loadController?.abort(); loadController = new AbortController(); if (initial) { loading.value = true; loadError.value = false }; try { const signal = loadController.signal; const [mailboxData, emailData, tagData] = await Promise.all([mailboxApi.get(mailboxId.value, signal), mailboxApi.emails(mailboxId.value, signal), tagApi.list(signal)]); if (disposed || current !== sequence) return; const changed = !sameEmails(emails.value, emailData); mailbox.value = mailboxData; if (initial || !selectedTagIds.value.length) selectedTagIds.value = [...mailboxData.tag_ids]; if (changed && emails.value.length) hasNew.value = emailData.length > emails.value.length; if (changed || !emails.value.length) emails.value = emailData; tags.value = tagData } catch (error) { if (initial && !isRequestCanceled(error)) { loadError.value = true; if (!isAuthFailure(error)) ElMessage.error(getApiErrorMessage(error, '邮箱数据加载失败')) } } finally { if (initial && current === sequence) loading.value = false } }
-async function pollEmails() { if (disposed || inFlight || loading.value) return; inFlight = true; pollController?.abort(); pollController = new AbortController(); try { const next = await mailboxApi.emails(mailboxId.value, pollController.signal); if (disposed) return; if (!sameEmails(emails.value, next)) { if (emails.value.length && next.length > emails.value.length) hasNew.value = true; emails.value = next } } catch (error) { if (!isRequestCanceled(error) && !isAuthFailure(error)) console.warn('邮箱邮件轮询失败') } finally { inFlight = false } }
-function schedulePoll() { clearTimeout(timer); if (disposed || document.hidden) return; timer = setTimeout(async () => { await pollEmails(); schedulePoll() }, 1000) }
-function visibilityChanged() { if (document.hidden) clearTimeout(timer); else { void pollEmails(); schedulePoll() } }
-async function toggleTag(id: number) { if (!mailbox.value || savingTags.value) return; const before = [...selectedTagIds.value]; selectedTagIds.value = before.includes(id) ? before.filter(value => value !== id) : [...before, id]; savingTags.value = true; try { mailbox.value = await mailboxApi.update(mailbox.value.id, { tag_ids: selectedTagIds.value }); ElMessage.success('标签已更新') } catch (error) { selectedTagIds.value = before; if (!isAuthFailure(error)) ElMessage.error(getApiErrorMessage(error, '标签保存失败')) } finally { savingTags.value = false } }
-async function removeMailbox() { if (!mailbox.value || deleting.value) return; deleting.value = true; try { await ElMessageBox.confirm(`删除后将同时移除“${mailbox.value.email_address}”的邮件和附件，且无法恢复。确定继续吗？`, '删除邮箱', { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning' }); await mailboxApi.remove(mailbox.value.id); ElMessage.success('邮箱已删除'); router.replace('/mailboxes') } catch (error) { if (error !== 'cancel' && !isAuthFailure(error)) ElMessage.error(getApiErrorMessage(error, '邮箱删除失败')) } finally { deleting.value = false } }
-async function copyAddress() { if (!mailbox.value || copying.value) return; copying.value = true; try { await navigator.clipboard.writeText(mailbox.value.email_address); ElMessage.success('邮箱地址已复制') } catch { ElMessage.error('复制失败，请检查浏览器权限') } finally { copying.value = false } }
-function openEmail(row: EmailItem) { router.push(`/emails/${row.id}`) }
-watch(() => route.params.id, () => { void load(); schedulePoll() }); onMounted(() => { disposed = false; void load(); document.addEventListener('visibilitychange', visibilityChanged); schedulePoll() }); onBeforeUnmount(() => { disposed = true; sequence++; clearTimeout(timer); loadController?.abort(); pollController?.abort(); document.removeEventListener('visibilitychange', visibilityChanged) })
+import LoadNotice from '../components/LoadNotice.vue'
+
+const route = useRoute()
+const router = useRouter()
+const id = computed(() => Number(route.params.id))
+const mailbox = ref<Mailbox>()
+const emails = ref<EmailSummary[]>([])
+const tags = ref<Tag[]>([])
+const tagsOpen = ref(false)
+const tagsLoading = ref(false)
+const tagError = ref(false)
+const loading = ref(false)
+const error = ref('')
+const pollError = ref(false)
+const hasNew = ref(false)
+const savingTags = ref(false)
+const deleting = ref(false)
+let epoch = 0
+let active = false
+let timer: ReturnType<typeof setTimeout> | undefined
+let loadController: AbortController | undefined
+let pollController: AbortController | undefined
+let tagsController: AbortController | undefined
+let tagsFetched = false
+
+function sameList(a: EmailSummary[], b: EmailSummary[]) {
+  return a.length === b.length && a.every((row, i) => {
+    const next = b[i]
+    return next && row.id === next.id && row.subject === next.subject && row.sender === next.sender &&
+      row.received_at === next.received_at && row.verification_code === next.verification_code && row.is_read === next.is_read
+  })
+}
+function stopPoll() { clearTimeout(timer); pollController?.abort(); pollController = undefined }
+function schedulePoll() {
+  clearTimeout(timer)
+  if (active && !document.hidden && mailbox.value && !loading.value && !pollController)
+    timer = setTimeout(poll, pollError.value ? 5000 : 1000)
+}
+async function poll() {
+  if (!active || document.hidden || loading.value || !mailbox.value || pollController) return
+  const controller = new AbortController()
+  const current = epoch
+  pollController = controller
+  try {
+    const next = await mailboxApi.emails(id.value, controller.signal)
+    if (current !== epoch || controller.signal.aborted) return
+    if (!sameList(emails.value, next)) {
+      if (next.some(row => !emails.value.some(old => old.id === row.id))) hasNew.value = true
+      emails.value = next
+    }
+    pollError.value = false
+  } catch (cause) {
+    if (current === epoch && !controller.signal.aborted && !isRequestCanceled(cause) && !isAuthFailure(cause)) pollError.value = true
+  } finally {
+    if (controller === pollController) { pollController = undefined; schedulePoll() }
+  }
+}
+function visibilityChanged() { if (document.hidden) stopPoll(); else void poll() }
+async function load() {
+  const current = ++epoch
+  stopPoll(); loadController?.abort(); tagsController?.abort()
+  const controller = new AbortController()
+  loadController = controller
+  loading.value = true; error.value = ''; pollError.value = false
+  mailbox.value = undefined; emails.value = []; hasNew.value = false; tagsOpen.value = false; tagsFetched = false; tagError.value = false; tagsLoading.value = false
+  savingTags.value = false; deleting.value = false
+  try {
+    const [info, rows] = await Promise.all([mailboxApi.get(id.value, controller.signal), mailboxApi.emails(id.value, controller.signal)])
+    if (current !== epoch) return
+    mailbox.value = info; emails.value = rows
+  } catch (cause) {
+    if (current === epoch && !isRequestCanceled(cause) && !isAuthFailure(cause)) error.value = getApiErrorMessage(cause, '邮箱详情加载失败，请检查连接后重试。')
+  } finally { if (current === epoch) { loading.value = false; schedulePoll() } }
+}
+async function loadTags() {
+  if (tagsLoading.value || tagsFetched) return
+  const current = epoch
+  const controller = new AbortController()
+  tagsController = controller; tagsLoading.value = true; tagError.value = false
+  try { const result = await tagApi.list(controller.signal); if (current === epoch) { tags.value = result; tagsFetched = true } }
+  catch (cause) { if (current === epoch && !isRequestCanceled(cause) && !isAuthFailure(cause)) tagError.value = true }
+  finally { if (current === epoch) tagsLoading.value = false }
+}
+async function toggleTag(tag: Tag) {
+  const info = mailbox.value
+  if (!info || savingTags.value) return
+  const current = epoch
+  const ids = info.tag_ids.includes(tag.id) ? info.tag_ids.filter(x => x !== tag.id) : [...info.tag_ids, tag.id]
+  savingTags.value = true
+  try {
+    const updated = await mailboxApi.update(info.id, { tag_ids: ids })
+    if (current === epoch) { mailbox.value = updated; ElMessage.success('标签已更新') }
+  } catch (cause) { if (current === epoch && !isAuthFailure(cause)) ElMessage.error(getApiErrorMessage(cause, '标签未保存，请重试。')) }
+  finally { if (current === epoch) savingTags.value = false }
+}
+async function removeMailbox() {
+  const info = mailbox.value, current = epoch
+  if (!info || deleting.value) return
+  deleting.value = true
+  try {
+    try { await ElMessageBox.confirm(`删除“${info.email_address}”也会永久删除其中的邮件和附件。`, '删除邮箱', { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning' }) } catch { return }
+    if (current !== epoch) return
+    await mailboxApi.remove(info.id)
+    if (current === epoch) { ElMessage.success('邮箱已删除'); void router.replace('/mailboxes') }
+  } catch (cause) { if (!isAuthFailure(cause)) ElMessage.error(getApiErrorMessage(cause, '邮箱未删除，请重试。')) }
+  finally { if (current === epoch) deleting.value = false }
+}
+async function copyAddress() {
+  if (!mailbox.value) return
+  try { await navigator.clipboard.writeText(mailbox.value.email_address); ElMessage.success('邮箱地址已复制') }
+  catch { ElMessage.error('无法访问剪贴板，请选中邮箱地址手动复制。') }
+}
+function more(command: string) {
+  if (command === 'tags') { tagsOpen.value = true; void loadTags() }
+  if (command === 'delete') void removeMailbox()
+}
+watch(id, () => { if (active && route.path?.startsWith('/mailboxes/') && Number.isFinite(id.value)) void load() })
+onMounted(() => { active = true; void load(); document.addEventListener('visibilitychange', visibilityChanged) })
+onBeforeUnmount(() => { active = false; epoch++; stopPoll(); loadController?.abort(); tagsController?.abort(); document.removeEventListener('visibilitychange', visibilityChanged) })
 </script>
 <template>
-  <div v-loading="loading"><el-result v-if="loadError" icon="error" title="邮箱详情暂时无法加载" sub-title="请检查网络后重试"><template #extra><el-button type="primary" :loading="loading" @click="load()">重新加载</el-button><el-button @click="router.push('/mailboxes')">返回邮箱</el-button></template></el-result><template v-else><div class="page-heading"><div><el-button link class="back-button" @click="router.push('/mailboxes')">返回邮箱</el-button><div class="mailbox-title-row"><h1>{{ mailbox?.email_address || '邮箱详情' }}</h1><el-button link type="primary" :loading="copying" @click.stop="copyAddress">复制地址</el-button></div><p>{{ mailbox?.display_name || '接收邮箱' }} · 共 {{ emails.length }} 封邮件</p></div><div class="page-actions"><el-button v-if="mailbox" type="primary" @click="router.push({ path: '/outbound/new', query: { sender: mailbox.id } })">发送邮件</el-button></div></div><el-alert v-if="hasNew" title="有新邮件到达" type="success" show-icon closable @close="hasNew = false" /><el-card class="panel-card tag-assignment-card" shadow="never"><template #header><div class="card-header-row"><strong>邮箱标签</strong><span class="muted">单击已选标签取消、单击未选标签添加</span></div></template><div class="tag-zones"><section><h3>已选标签</h3><div class="tag-pills"><button v-for="id in selectedTagIds" :key="id" type="button" class="tag-pill is-selected" :disabled="savingTags" @click="toggleTag(id)">{{ tags.find(tag => tag.id === id)?.name || `#${id}` }}</button><span v-if="!selectedTagIds.length" class="muted">尚未选择标签</span></div></section><section><h3>可选标签</h3><div class="tag-pills"><button v-for="tag in tags.filter(tag => !selectedTagIds.includes(tag.id))" :key="tag.id" type="button" class="tag-pill" :disabled="savingTags" @click="toggleTag(tag.id)">{{ tag.name }}</button><span v-if="!tags.some(tag => !selectedTagIds.includes(tag.id))" class="muted">暂无可选标签</span></div></section></div></el-card><el-card class="panel-card mail-list-card" shadow="never"><template #header><div class="card-header-row"><strong>邮件列表</strong><span class="muted">每秒检查新邮件</span></div></template><el-table :data="emails" stripe empty-text="暂无邮件" @row-click="openEmail"><el-table-column label="状态" width="85"><template #default="{ row }"><el-tag :type="row.is_read ? 'info' : 'warning'">{{ row.is_read ? '已读' : '未读' }}</el-tag></template></el-table-column><el-table-column prop="sender" label="发件人" min-width="220" show-overflow-tooltip /><el-table-column prop="subject" label="主题" min-width="260" show-overflow-tooltip /><el-table-column label="验证码" width="130"><template #default="{ row }"><span v-if="row.verification_code" class="code-chip">{{ row.verification_code }}</span><span v-else class="muted">暂无</span></template></el-table-column><el-table-column label="接收时间" min-width="190"><template #default="{ row }">{{ formatDate(row.received_at) }}</template></el-table-column><el-table-column label="操作" width="100"><template #default="{ row }"><el-button link type="primary" @click.stop="openEmail(row)">打开</el-button></template></el-table-column></el-table></el-card><el-card class="panel-card danger-zone" shadow="never"><div class="card-header-row"><div><strong>危险操作</strong><p class="muted">删除邮箱会永久移除其中的邮件和附件。</p></div><el-button type="danger" plain :loading="deleting" @click="removeMailbox">删除邮箱</el-button></div></el-card></template></div>
+  <button type="button" class="back-link" @click="router.push('/mailboxes')">‹ 返回邮箱</button>
+  <div class="page-heading">
+    <div><h1>{{ mailbox?.email_address || '邮箱详情' }}</h1><p v-if="mailbox">{{ mailbox.display_name || '接收邮箱' }} · {{ emails.length }} 封邮件 <button class="text-action" type="button" @click="copyAddress">复制地址</button></p></div>
+    <div v-if="mailbox" class="page-actions"><el-button type="primary" @click="router.push({ path: '/outbound/new', query: { sender: mailbox.id } })">发送邮件</el-button>
+      <el-dropdown trigger="click" @command="more"><el-button>更多操作</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="tags">管理邮箱标签</el-dropdown-item><el-dropdown-item divided command="delete">删除邮箱</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
+    </div>
+  </div>
+  <LoadNotice v-if="error" :message="error" :busy="loading" @retry="load" />
+  <div v-else class="records" :aria-busy="loading">
+    <div class="section-heading"><h2>收件箱</h2><span role="status" class="muted">{{ pollError ? '更新中断，5 秒后重试' : hasNew ? '有新邮件到达' : mailbox ? '自动更新' : '正在加载…' }}</span></div>
+    <article v-for="row in emails" :key="row.id" class="directory-row message-row" :class="{ 'is-unread': !row.is_read }">
+      <div class="row-primary"><button type="button" class="row-title" @click="router.push('/emails/' + row.id)">{{ row.subject || '无主题' }}</button><div class="row-meta"><span>{{ row.sender }}</span><span v-if="!row.is_read" class="unread-count">未读</span></div></div>
+      <span v-if="row.verification_code" class="code-chip">{{ row.verification_code }}</span><span v-else></span>
+      <time class="date-cell">{{ formatDate(row.received_at) }}</time>
+    </article>
+    <p v-if="!loading && !emails.length" class="empty-line">还没有收到邮件。新邮件会自动出现在这里。</p>
+  </div>
+  <el-dialog v-model="tagsOpen" title="管理邮箱标签" width="min(440px, 94vw)">
+    <LoadNotice v-if="tagError" message="标签加载失败。" @retry="loadTags" />
+    <div v-else class="tag-pills" :aria-busy="tagsLoading || savingTags">
+      <button v-for="tag in tags" :key="tag.id" type="button" class="tag-pill" :aria-pressed="mailbox?.tag_ids.includes(tag.id)" :class="{ 'is-selected': mailbox?.tag_ids.includes(tag.id) }" :disabled="savingTags" @click="toggleTag(tag)">{{ tag.name }}</button>
+      <span v-if="!tags.length" class="muted">{{ tagsLoading ? '正在加载…' : '还没有标签，请在标签管理中创建。' }}</span>
+    </div>
+    <template #footer><el-button @click="tagsOpen = false">关闭</el-button></template>
+  </el-dialog>
 </template>

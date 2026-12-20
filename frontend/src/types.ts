@@ -50,6 +50,9 @@ export interface EmailItem {
   attachments: Attachment[]
 }
 
+// Polling never needs message bodies or attachment metadata.
+export type EmailSummary = Pick<EmailItem, 'id' | 'mailbox_id' | 'sender' | 'subject' | 'verification_code' | 'is_read' | 'received_at'>
+
 export interface Attachment {
   id: number
   original_name: string
