@@ -47,6 +47,18 @@ describe('mail workspace workflow regressions', () => {
     expect(wrapper.text()).not.toContain('消息 999')
     expect(wrapper.text()).toContain('box2@local.test')
   })
+  it('clears an open inbox and stops polling if another tab removed the mailbox', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.mocked(mailboxApi.emails).mockResolvedValueOnce([mail(1)])
+      .mockRejectedValue({ response: { status: 404 } })
+    wrapper = mount(MailboxDetail, mountOptions); await flushPromises()
+    expect(wrapper.text()).toContain('消息 1')
+    await vi.advanceTimersByTimeAsync(1001); await flushPromises()
+    expect(wrapper.text()).not.toContain('消息 1')
+    expect(wrapper.text()).toContain('邮箱不存在，或已在其他页面删除')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(mailboxApi.emails).toHaveBeenCalledTimes(2)
+  })
   it.each([true, false])('returns to the list after confirmed deletion (cleanup incomplete: %s)', async (cleanupIncomplete) => {
     vi.mocked(mailboxApi.emails).mockResolvedValue([])
     vi.mocked(mailboxApi.remove).mockResolvedValue({ cleanupIncomplete })

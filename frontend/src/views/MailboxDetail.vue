@@ -19,6 +19,7 @@ const tagsLoading = ref(false)
 const tagError = ref(false)
 const loading = ref(false)
 const error = ref('')
+const missing = ref(false)
 const pollError = ref(false)
 const hasNew = ref(false)
 const savingTags = ref(false)
@@ -37,6 +38,20 @@ function sameList(a: EmailSummary[], b: EmailSummary[]) {
     return next && row.id === next.id && row.subject === next.subject && row.sender === next.sender &&
       row.received_at === next.received_at && row.verification_code === next.verification_code && row.is_read === next.is_read
   })
+}
+function mailboxMissing() {
+  ++epoch
+  stopPoll()
+  loadController?.abort()
+  tagsController?.abort()
+  mailbox.value = undefined
+  emails.value = []
+  tagsOpen.value = false
+  loading.value = false
+  missing.value = true
+}
+function isMailboxMissing(cause: unknown) {
+  return (cause as { response?: { status?: number } } | null)?.response?.status === 404
 }
 function stopPoll() { clearTimeout(timer); pollController?.abort(); pollController = undefined }
 function schedulePoll() {
@@ -58,7 +73,10 @@ async function poll() {
     }
     pollError.value = false
   } catch (cause) {
-    if (current === epoch && !controller.signal.aborted && !isRequestCanceled(cause) && !isAuthFailure(cause)) pollError.value = true
+    if (current === epoch && !controller.signal.aborted) {
+      if (isMailboxMissing(cause)) mailboxMissing()
+      else if (!isRequestCanceled(cause) && !isAuthFailure(cause)) pollError.value = true
+    }
   } finally {
     if (controller === pollController) { pollController = undefined; schedulePoll() }
   }
@@ -69,7 +87,7 @@ async function load() {
   stopPoll(); loadController?.abort(); tagsController?.abort()
   const controller = new AbortController()
   loadController = controller
-  loading.value = true; error.value = ''; pollError.value = false
+  loading.value = true; error.value = ''; pollError.value = false; missing.value = false
   mailbox.value = undefined; emails.value = []; hasNew.value = false; tagsOpen.value = false; tagsFetched = false; tagError.value = false; tagsLoading.value = false
   savingTags.value = false; deleting.value = false
   try {
@@ -77,7 +95,10 @@ async function load() {
     if (current !== epoch) return
     mailbox.value = info; emails.value = rows
   } catch (cause) {
-    if (current === epoch && !isRequestCanceled(cause) && !isAuthFailure(cause)) error.value = getApiErrorMessage(cause, '邮箱详情加载失败，请检查连接后重试。')
+    if (current === epoch) {
+      if (isMailboxMissing(cause)) mailboxMissing()
+      else if (!isRequestCanceled(cause) && !isAuthFailure(cause)) error.value = getApiErrorMessage(cause, '邮箱详情加载失败，请检查连接后重试。')
+    }
   } finally { if (current === epoch) { loading.value = false; schedulePoll() } }
 }
 async function loadTags() {
@@ -141,7 +162,8 @@ onBeforeUnmount(() => { active = false; epoch++; stopPoll(); loadController?.abo
       <el-dropdown trigger="click" @command="more"><el-button>更多操作</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="tags">管理邮箱标签</el-dropdown-item><el-dropdown-item divided command="delete">删除邮箱</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
     </div>
   </div>
-  <LoadNotice v-if="error" :message="error" :busy="loading" @retry="load" />
+  <p v-if="missing" class="muted" role="status">邮箱不存在，或已在其他页面删除。</p>
+  <LoadNotice v-else-if="error" :message="error" :busy="loading" @retry="load" />
   <div v-else class="records" :aria-busy="loading">
     <div class="section-heading"><h2>收件箱</h2><span role="status" class="muted">{{ pollError ? '更新中断，5 秒后重试' : hasNew ? '有新邮件到达' : mailbox ? '自动更新' : '正在加载…' }}</span></div>
     <article v-for="row in emails" :key="row.id" class="directory-row message-row" :class="{ 'is-unread': !row.is_read }">
