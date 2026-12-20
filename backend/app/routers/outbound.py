@@ -1,8 +1,9 @@
 from functools import wraps
 from math import ceil
 from typing import Literal
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -70,6 +71,17 @@ def listing(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)
     query = query.order_by(OutboundEmail.id.desc() if sort == "created_desc" else OutboundEmail.id.asc())
     return OutboundPage(items=db.execute(query.offset((page - 1) * page_size).limit(page_size)).mappings().all(),
                         total=total, page=page, page_size=page_size, pages=ceil(total / page_size))
+
+
+@router.get("/submissions/{submission_key}")
+@safe_errors
+def submission(submission_key: UUID, response: Response, db: Session = Depends(get_db)) -> dict[str, int]:
+    headers = {"Cache-Control": "no-store"}
+    task_id = db.scalar(select(OutboundEmail.id).where(OutboundEmail.idempotency_key == str(submission_key)))
+    if task_id is None:
+        raise HTTPException(404, "暂未查到发送任务", headers=headers)
+    response.headers.update(headers)
+    return {"id": task_id}
 
 
 @router.get("/{task_id}", response_model=OutboundDetail)

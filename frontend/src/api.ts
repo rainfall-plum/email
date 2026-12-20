@@ -158,6 +158,7 @@ export const outboundApi = {
   async list(params: { page: number; page_size: number; status?: string; sort: string }, signal?: AbortSignal) {
     return (await api.get<{ items: OutboundEmail[]; total: number }>('/outbound-emails', { params, ...(signal ? { signal } : {}) })).data
   },
+  async submission(key: string, signal?: AbortSignal) { return (await api.get<{ id: number }>(`/outbound-emails/submissions/${encodeURIComponent(key)}`, signal ? { signal } : undefined)).data },
   async get(id: number, signal?: AbortSignal) { return (await api.get<OutboundEmail>(`/outbound-emails/${id}`, signal ? { signal } : undefined)).data },
   async retry(id: number) { return (await api.post<OutboundEmail>(`/outbound-emails/${id}/retry`)).data },
 }

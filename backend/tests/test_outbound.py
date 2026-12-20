@@ -298,6 +298,39 @@ def test_api_auth_pagination_retry_and_safe_errors(queue, monkeypatch):
         app.dependency_overrides.clear()
 
 
+def test_submission_lookup_is_private_read_only_and_does_not_cache_missing_rows(queue):
+    from app.main import app
+    from app.database.session import get_db
+    from app.routers.auth import get_current_admin
+
+    def database():
+        with queue[0]() as db:
+            yield db
+
+    key = uuid4()
+    url = f"/api/outbound-emails/submissions/{key}"
+    app.dependency_overrides[get_db] = database
+    try:
+        with TestClient(app) as client:
+            assert client.get(url).status_code == 401
+            app.dependency_overrides[get_current_admin] = lambda: object()
+            missing = client.get(url)
+            assert missing.status_code == 404
+            assert missing.headers["Cache-Control"] == "no-store"
+            assert client.get("/api/outbound-emails/submissions/not-a-uuid").status_code == 422
+            row = enqueue(queue, idempotency_key=key, body_text="private fixture body")
+            found = client.get(url)
+            assert found.status_code == 200
+            assert found.headers["Cache-Control"] == "no-store"
+            assert found.json() == {"id": row.id}
+            persisted = get(queue, row.id)
+            assert persisted.status == "queued" and persisted.attempt_count == 0
+            with queue[0]() as db:
+                assert db.scalars(select(OutboundEmail.id)).all() == [row.id]
+    finally:
+        app.dependency_overrides.clear()
+
+
 _RELAY_SETTINGS = {
     "smtp_mode": "relay",
     "smtp_host": "relay.example.test",

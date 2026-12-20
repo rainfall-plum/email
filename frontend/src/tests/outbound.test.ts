@@ -5,11 +5,11 @@ import OutboundCompose from '../views/OutboundCompose.vue'
 import OutboundRecords from '../views/OutboundRecords.vue'
 import { outboundApi } from '../api'
 import { useTheme } from '../utils/theme'
-import { validateOutbound } from '../utils/outbound'
+import { readSubmission, rememberSubmission, validateOutbound } from '../utils/outbound'
 
 const push = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }), useRoute: () => ({ query: { sender: '1' } }) }))
-vi.mock('../api', () => ({ outboundApi: { options: vi.fn(), create: vi.fn(), list: vi.fn(), get: vi.fn(), retry: vi.fn() }, getApiErrorMessage: (_: unknown, fallback: string) => fallback }))
+vi.mock('../api', () => ({ outboundApi: { options: vi.fn(), create: vi.fn(), list: vi.fn(), get: vi.fn(), retry: vi.fn(), submission: vi.fn() }, getApiErrorMessage: (_: unknown, fallback: string) => fallback }))
 const record = { id: 1, sender_mailbox_id: 1, sender: 'sender@example.com', recipient: 'recipient@example.com', subject: '中文主题', body_text: '纯文本', status: 'failed' as const, attempt_count: 1, max_attempts: 5, last_error: '邮件服务拒绝接收', next_attempt_at: null, message_id: '<test@example.com>', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', sent_at: null, failed_at: null }
 let wrapper: VueWrapper
 function button(text: string) { return wrapper.findAll('button').find(item => item.text().includes(text))! }
@@ -23,10 +23,12 @@ async function compose() {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  sessionStorage.clear()
   vi.mocked(outboundApi.options).mockResolvedValue([{ id: 1, email_address: 'sender@example.com' }])
   vi.mocked(outboundApi.create).mockResolvedValue(record)
   vi.mocked(outboundApi.list).mockResolvedValue({ items: [record], total: 42 })
   vi.mocked(outboundApi.get).mockResolvedValue(record)
+  vi.mocked(outboundApi.submission).mockResolvedValue({ id: record.id })
   vi.mocked(outboundApi.retry).mockResolvedValue({ ...record, status: 'queued' })
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
@@ -56,14 +58,15 @@ describe('outbound compose', () => {
     await button('提交发送').trigger('click'); await flushPromises()
     await new Promise(resolve => setTimeout(resolve, 120))
     expect(wrapper.text()).toContain('请输入单个有效邮箱')
+    expect(document.activeElement?.id).toBe('outbound-recipient')
     expect(outboundApi.create).not.toHaveBeenCalled()
   })
   it('blocks duplicate submissions and shows loading', async () => {
     let resolve!: (value: typeof record) => void
     vi.mocked(outboundApi.create).mockImplementation(() => new Promise(done => { resolve = done }))
     await compose(); await button('提交发送').trigger('click'); await flushPromises()
-    expect(button('确认原任务').classes()).toContain('is-loading')
-    await button('确认原任务').trigger('click'); await flushPromises()
+    expect(button('提交中').classes()).toContain('is-loading')
+    await button('提交中').trigger('click'); await flushPromises()
     expect(outboundApi.create).toHaveBeenCalledTimes(1)
     resolve(record); await flushPromises()
   })
@@ -74,6 +77,45 @@ describe('outbound compose', () => {
     expect(wrapper.find('textarea').attributes('disabled')).toBeDefined()
     await button('确认原任务').trigger('click'); await flushPromises()
     expect(vi.mocked(outboundApi.create).mock.calls[0][0]).toEqual(vi.mocked(outboundApi.create).mock.calls[1][0])
+  })
+  it('recovers a committed reply after reload using only the opaque key, without sending a second message', async () => {
+    vi.mocked(outboundApi.create).mockRejectedValueOnce(new Error('network'))
+    await compose(); await button('提交发送').trigger('click'); await flushPromises()
+    const key = vi.mocked(outboundApi.create).mock.calls[0][0].idempotency_key
+    expect(Object.values(sessionStorage)).toEqual([key])
+    wrapper.unmount()
+    wrapper = mount(OutboundCompose, { global: { plugins: [ElementPlus] } }); await flushPromises()
+    expect(wrapper.text()).toContain('原发送任务已创建')
+    expect(wrapper.find('textarea').exists()).toBe(false)
+    expect(outboundApi.options).toHaveBeenCalledTimes(1)
+    expect(outboundApi.submission).toHaveBeenCalledWith(key, expect.any(AbortSignal))
+    expect(outboundApi.create).toHaveBeenCalledTimes(1)
+    await button('查看发送记录').trigger('click'); await flushPromises()
+    expect(push).toHaveBeenLastCalledWith({ path: '/outbound', query: { task: '1' } })
+    expect(readSubmission()).toBeNull()
+  })
+  it('keeps an unmatched prior submission blocked until deliberately confirmed abandoned', async () => {
+    const key = '996a0c06-a3c4-450d-916b-03da7f3563b7'
+    expect(rememberSubmission(key)).toBe(true)
+    vi.mocked(outboundApi.submission).mockRejectedValueOnce({ response: { status: 404 } })
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel')
+      .mockImplementation(() => Promise.resolve('confirm') as ReturnType<typeof ElMessageBox.confirm>)
+    wrapper = mount(OutboundCompose, { global: { plugins: [ElementPlus] } }); await flushPromises()
+    expect(wrapper.text()).toContain('暂未查到原任务，不代表没有提交成功')
+    expect(button('提交发送')).toBeUndefined()
+    await button('开始新任务').trigger('click'); await flushPromises()
+    expect(readSubmission()).toBe(key)
+    await button('开始新任务').trigger('click'); await flushPromises()
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('可能重复投递'), expect.any(String), expect.any(Object))
+    expect(button('提交发送')).toBeDefined()
+    expect(readSubmission()).toBeNull()
+    expect(outboundApi.create).not.toHaveBeenCalled()
+  })
+  it('does not send if the pending marker cannot be stored', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new Error('storage blocked') })
+    await compose(); await button('提交发送').trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('无法记录提交标记，邮件未提交')
+    expect(outboundApi.create).not.toHaveBeenCalled()
   })
   it('offers retry after sender options fail', async () => {
     vi.mocked(outboundApi.options).mockRejectedValueOnce(new Error('network'))
@@ -105,6 +147,21 @@ describe('outbound records', () => {
     expect(ElMessageBox.confirm).toHaveBeenCalled()
     expect(outboundApi.retry).toHaveBeenCalledWith(1)
     expect(ElMessage.success).toHaveBeenCalledWith('已加入发送队列')
+  })
+  it('distinguishes relay uncertainty and asks the operator to verify delivery before retrying', async () => {
+    const uncertain = { ...record, last_error: '中继接收结果未确认，请先核实是否已投递，再手动重试' }
+    vi.mocked(outboundApi.list).mockResolvedValue({ items: [uncertain], total: 1 })
+    vi.mocked(outboundApi.get).mockResolvedValue(uncertain)
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel')
+    await records()
+    expect(wrapper.text()).toContain('中继接收未确认')
+    expect(wrapper.text()).toContain('不会自动重试')
+    expect(wrapper.text()).not.toContain('发送失败')
+    await button('重试').trigger('click'); await flushPromises()
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('可能产生重复邮件'), '核实接收结果后再发送', expect.any(Object))
+    expect(outboundApi.retry).not.toHaveBeenCalled()
+    await button('详情').trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('请先核实中继日志或收件情况')
   })
   it('disables retry at five attempts', async () => {
     vi.mocked(outboundApi.list).mockResolvedValue({ items: [{ ...record, attempt_count: 5 }], total: 1 })
