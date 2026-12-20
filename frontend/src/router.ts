@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { hasAccessToken } from './utils/email'
 import { adminApi } from './api'
 import { clearSession, isAuthFailure } from './utils/session'
+import { routeProfileFailure } from './utils/route-profile-failure'
 
 const Dashboard = () => import('./views/Dashboard.vue')
 const EmailDetail = () => import('./views/EmailDetail.vue')
@@ -32,12 +33,28 @@ const router = createRouter({
   ],
 })
 
+let latestNavigation = 0
 router.beforeEach(async (to) => {
+  const navigation = ++latestNavigation
+  // Keep the retry notice mounted while retrying the same destination.
+  if (routeProfileFailure.value !== (to.fullPath || to.path)) routeProfileFailure.value = null
   const authenticated = hasAccessToken()
-  if (to.meta.requiresAuth && !authenticated) { clearSession(); return '/login' }
+  if (to.meta.requiresAuth && !authenticated) { routeProfileFailure.value = null; clearSession(); return '/login' }
   if (to.meta.requiresAuth && authenticated) {
-    try { await adminApi.profile() }
-    catch (error) { if (isAuthFailure(error)) { clearSession(); return '/login' } return false }
+    try {
+      await adminApi.profile()
+      if (navigation !== latestNavigation) return false
+      routeProfileFailure.value = null
+    } catch (error) {
+      if (navigation !== latestNavigation) return false
+      if (isAuthFailure(error)) {
+        routeProfileFailure.value = null
+        clearSession()
+        return '/login'
+      }
+      routeProfileFailure.value = to.fullPath || to.path
+      return false
+    }
   }
   if (to.path === '/login' && authenticated) return '/dashboard'
 })
