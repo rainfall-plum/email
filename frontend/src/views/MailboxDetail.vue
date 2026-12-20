@@ -6,6 +6,7 @@ import { isAuthFailure } from '../utils/session'
 import { getApiErrorMessage, isRequestCanceled, mailboxApi, tagApi } from '../api'
 import type { EmailSummary, Mailbox, Tag } from '../types'
 import { formatDate } from '../utils/email'
+import { mailboxListRoute } from '../utils/mailbox-list-context'
 import LoadNotice from '../components/LoadNotice.vue'
 
 const route = useRoute()
@@ -137,7 +138,7 @@ async function removeMailbox() {
         showClose: true,
       })
     } else if (current === epoch) ElMessage.success('邮箱已删除')
-    if (current === epoch) void router.replace('/mailboxes')
+    if (current === epoch) void router.replace(mailboxListRoute('/mailboxes'))
   } catch (cause) { if (!isAuthFailure(cause)) ElMessage.error(getApiErrorMessage(cause, '邮箱未删除，请重试。')) }
   finally { if (current === epoch) deleting.value = false }
 }
@@ -150,12 +151,14 @@ function more(command: string) {
   if (command === 'tags') { tagsOpen.value = true; void loadTags() }
   if (command === 'delete') void removeMailbox()
 }
+function returnToDirectory() { void router.push(mailboxListRoute('/mailboxes')) }
+function openEmail(emailId: number) { void router.push(mailboxListRoute(`/emails/${emailId}`)) }
 watch(id, () => { if (active && route.path?.startsWith('/mailboxes/') && Number.isFinite(id.value)) void load() })
 onMounted(() => { active = true; void load(); document.addEventListener('visibilitychange', visibilityChanged) })
 onBeforeUnmount(() => { active = false; epoch++; stopPoll(); loadController?.abort(); tagsController?.abort(); document.removeEventListener('visibilitychange', visibilityChanged) })
 </script>
 <template>
-  <button type="button" class="back-link" @click="router.push('/mailboxes')">‹ 返回邮箱</button>
+  <button type="button" class="back-link" @click="returnToDirectory">‹ 返回邮箱</button>
   <div class="page-heading">
     <div><h1>{{ mailbox?.email_address || '邮箱详情' }}</h1><p v-if="mailbox">{{ mailbox.display_name || '接收邮箱' }} · {{ emails.length }} 封邮件 <button class="text-action" type="button" @click="copyAddress">复制地址</button></p></div>
     <div v-if="mailbox" class="page-actions"><el-button type="primary" @click="router.push({ path: '/outbound/new', query: { sender: mailbox.id } })">发送邮件</el-button>
@@ -167,7 +170,7 @@ onBeforeUnmount(() => { active = false; epoch++; stopPoll(); loadController?.abo
   <div v-else class="records" :aria-busy="loading">
     <div class="section-heading"><h2>收件箱</h2><span role="status" class="muted">{{ pollError ? '更新中断，5 秒后重试' : hasNew ? '有新邮件到达' : mailbox ? '自动更新' : '正在加载…' }}</span></div>
     <article v-for="row in emails" :key="row.id" class="directory-row message-row" :class="{ 'is-unread': !row.is_read }">
-      <div class="row-primary"><button type="button" class="row-title" @click="router.push('/emails/' + row.id)">{{ row.subject || '无主题' }}</button><div class="row-meta"><span>{{ row.sender }}</span><span v-if="!row.is_read" class="unread-count">未读</span></div></div>
+      <div class="row-primary"><button type="button" class="row-title" @click="openEmail(row.id)">{{ row.subject || '无主题' }}</button><div class="row-meta"><span>{{ row.sender }}</span><span v-if="!row.is_read" class="unread-count">未读</span></div></div>
       <span v-if="row.verification_code" class="code-chip">{{ row.verification_code }}</span><span v-else></span>
       <time class="date-cell">{{ formatDate(row.received_at) }}</time>
     </article>

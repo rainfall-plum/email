@@ -8,6 +8,7 @@ import { emailApi, getApiErrorMessage, isRequestCanceled } from '../api'
 import type { EmailItem } from '../types'
 import LoadNotice from '../components/LoadNotice.vue'
 import { formatDate } from '../utils/email'
+import { mailboxListRoute } from '../utils/mailbox-list-context'
 
 const route = useRoute(); const router = useRouter(); const email = ref<EmailItem | null>(null); const loading = ref(false)
 const downloadingIds = ref<Set<number>>(new Set())
@@ -26,7 +27,7 @@ async function downloadAttachment(id: number, filename: string) {
     link.href = url; link.download = filename; link.click(); URL.revokeObjectURL(url)
   } catch (error) { if (!isAuthFailure(error)) ElMessage.error('附件下载失败') } finally { const next = new Set(downloadingIds.value); next.delete(id); downloadingIds.value = next }
 }
-function goBack() { router.push(email.value ? `/mailboxes/${email.value.mailbox_id}` : '/mailboxes') }
+function goBack() { void router.push(mailboxListRoute(email.value ? `/mailboxes/${email.value.mailbox_id}` : '/mailboxes')) }
 watch(() => route.params.id, () => { if (route.path.startsWith('/emails/')) void load() })
 onMounted(load)
 onBeforeUnmount(() => { loadSequence++; loadController?.abort() })

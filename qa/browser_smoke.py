@@ -396,6 +396,43 @@ def run(repo, out, chrome, only=None):
 
             case("search-copy-read-download", search_copy)
 
+            def preserve_inbox_directory():
+                go("/mailboxes")
+                search = p.get_by_role("textbox", name="查找邮箱")
+                search.fill("studio")
+                expect(btn("studio@example.test")).to_be_visible()
+                btn("筛选标签").click()
+                btn("项目").click()
+                p.get_by_text("全部标签", exact=True).click()
+                expect(btn("studio@example.test")).to_be_visible()
+
+                btn("studio@example.test").click()
+                p.wait_for_url("**/mailboxes/1")
+                p.go_back()
+                expect(search).to_have_value("studio")
+                expect(btn("项目")).to_have_attribute("aria-pressed", "true")
+
+                btn("studio@example.test").click()
+                btn("项目审核验证码").click()
+                p.wait_for_url("**/emails/1")
+                p.get_by_role("button", name=re.compile("返回邮箱")).click()
+                expect(btn("项目审核验证码")).to_be_visible()
+                p.get_by_role("button", name=re.compile("返回邮箱")).click()
+                expect(search).to_have_value("studio")
+                expect(btn("项目")).to_have_attribute("aria-pressed", "true")
+                expect(p.get_by_role("radio", name="全部标签")).to_be_checked()
+                assert p.url.endswith("/mailboxes")
+
+                # The criteria do not leak from this history entry to a different tab.
+                sibling = ctx.new_page()
+                try:
+                    sibling.goto(url + "/mailboxes")
+                    expect(sibling.get_by_role("textbox", name="查找邮箱")).to_have_value("")
+                finally:
+                    sibling.close()
+
+            case("mailbox-retains-filter-through-message", preserve_inbox_directory)
+
             def paging():
                 go("/mailboxes")
                 search = p.get_by_role("textbox", name="查找邮箱")
@@ -406,6 +443,14 @@ def run(repo, out, chrome, only=None):
                 ).first.click()
                 expect(p.get_by_text("共 23 个邮箱")).to_be_visible()
                 expect(p.locator("article.mailbox-row")).to_have_count(3)
+                first = p.locator("article.mailbox-row .row-title").first
+                original = first.text_content()
+                first.click()
+                p.get_by_role("button", name=re.compile("返回邮箱")).click()
+                expect(search).to_have_value("qateam")
+                expect(p.locator(".el-pager .is-active")).to_have_text("2")
+                expect(p.locator("article.mailbox-row")).to_have_count(3)
+                expect(first).to_have_text(original)
 
             case("mailbox-pagination", paging)
 

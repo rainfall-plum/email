@@ -7,17 +7,19 @@ import { useRoute, useRouter } from 'vue-router'
 import { getApiErrorMessage, isRequestCanceled, mailboxApi, tagApi } from '../api'
 import type { Mailbox, Tag } from '../types'
 import { formatDate } from '../utils/email'
+import { readMailboxListContext, rememberMailboxListContext } from '../utils/mailbox-list-context'
 
 import LoadNotice from '../components/LoadNotice.vue'
 const router = useRouter()
 const route = useRoute()
+const listContext = readMailboxListContext()
 const ImportDialog = shallowRef<Component>()
 const importDialog = ref<{ open: () => void }>()
 const importLoading = ref(false)
 let active = true
 const errorText = ref('')
 const tagsError = ref(false)
-const filterOpen = ref(false)
+const filterOpen = ref(listContext?.filterOpen ?? false)
 const listReady = ref(false)
 const mailboxes = ref<Mailbox[]>([])
 const tags = ref<Tag[]>([])
@@ -30,16 +32,23 @@ const batchVisible = ref(false)
 const form = reactive({ local_part: '', display_name: '', tag_ids: [] as number[] })
 const batchTagIds = ref<number[]>([])
 const count = ref(100)
-const page = ref(1)
-const pageSize = ref(20)
+const page = ref(listContext?.page ?? 1)
+const pageSize = ref(listContext?.pageSize ?? 20)
 const total = ref(0)
-const filters = reactive({ search: '', tag_ids: [] as number[], tag_mode: 'any' as 'any' | 'all', sort_by: ['unread_desc', 'latest_email_desc'].includes(String(route.query.sort)) ? String(route.query.sort) : 'oldest_email_asc' })
+const filters = reactive({
+  search: listContext?.search ?? '',
+  tag_ids: listContext?.tagIds ?? [],
+  tag_mode: listContext?.tagMode ?? 'any',
+  sort_by: listContext?.sortBy ?? (['unread_desc', 'latest_email_desc'].includes(String(route.query.sort)) ? String(route.query.sort) : 'oldest_email_asc'),
+})
 
 const mailboxListStateKey = 'mailbox-list-state'
 try {
-  const saved = JSON.parse(sessionStorage.getItem(mailboxListStateKey) || '{}') as { page?: number; pageSize?: number }
-  if (!route.query.sort && Number.isInteger(saved.page) && saved.page! > 0) page.value = saved.page!
-  if ([20, 50, 100].includes(saved.pageSize || 0)) pageSize.value = saved.pageSize!
+  if (!listContext) {
+    const saved = JSON.parse(sessionStorage.getItem(mailboxListStateKey) || '{}') as { page?: number; pageSize?: number }
+    if (!route.query.sort && Number.isInteger(saved.page) && saved.page! > 0) page.value = saved.page!
+    if ([20, 50, 100].includes(saved.pageSize || 0)) pageSize.value = saved.pageSize!
+  }
 } catch { /* ignore malformed session state */ }
 function persistListState() { sessionStorage.setItem(mailboxListStateKey, JSON.stringify({ page: page.value, pageSize: pageSize.value })) }
 
@@ -87,7 +96,13 @@ async function more(action: string) {
     if (active) importLoading.value = false
   }
 }
-function openMailbox(value: Mailbox | number) { router.push(`/mailboxes/${typeof value === 'number' ? value : value.id}`) }
+function openMailbox(value: Mailbox | number) {
+  const state = rememberMailboxListContext({
+    page: page.value, pageSize: pageSize.value, search: filters.search, tagIds: filters.tag_ids,
+    tagMode: filters.tag_mode, sortBy: filters.sort_by, filterOpen: filterOpen.value,
+  })
+  void router.push({ path: `/mailboxes/${typeof value === 'number' ? value : value.id}`, state })
+}
 async function copyAddress(address: string) {
   try { await navigator.clipboard.writeText(address); ElMessage.success('邮箱地址已复制') }
   catch { ElMessage.error('复制失败，请检查浏览器权限') }
