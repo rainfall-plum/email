@@ -437,6 +437,32 @@ def run(repo, out, chrome, only=None):
 
             case("tag-crud-and-assign", tags)
 
+            def synthetic_message(recipient):
+                from email.message import EmailMessage
+
+                from app.config.settings import get_settings
+                from app.database.session import SessionLocal
+                from app.services.mail_receive_service import store_received_mail
+                from app.services.parser_service import parse_email
+
+                msg = EmailMessage()
+                msg["From"] = "fixture@example.org"
+                msg["To"] = recipient
+                msg["Subject"] = "验收验证码 234567"
+                msg.set_content("这是可删除的合成收件。")
+                msg.add_attachment(
+                    FIXTURE,
+                    maintype="text",
+                    subtype="plain",
+                    filename="verification.txt",
+                )
+                raw = msg.as_bytes()
+                with SessionLocal() as db:
+                    item = store_received_mail(
+                        db, get_settings(), parse_email(raw), raw
+                    )
+                    return Path(item.eml_path), Path(item.attachments[0].file_path)
+
             def boxes():
                 go("/mailboxes")
                 btn("创建邮箱").click()
@@ -448,10 +474,15 @@ def run(repo, out, chrome, only=None):
                 search = p.get_by_role("textbox", name="查找邮箱")
                 search.fill("fixturebox")
                 expect(txt("fixturebox@example.test")).to_be_visible()
+                eml, attachment = synthetic_message("fixturebox@example.test")
                 btn("fixturebox@example.test").click()
                 expect(
                     p.get_by_role("heading", name="fixturebox@example.test")
                 ).to_be_visible()
+                sibling = ctx.new_page()
+                sibling.goto(p.url)
+                old_row = sibling.get_by_role("button", name="验收验证码 234567")
+                expect(old_row).to_be_visible()
                 btn("更多操作").click()
                 p.get_by_role("menuitem", name="删除邮箱").click()
                 btn("取消", p.locator(".el-message-box")).click()
@@ -464,7 +495,53 @@ def run(repo, out, chrome, only=None):
                 p.get_by_role("textbox", name="查找邮箱").fill("fixturebox")
                 expect(p.get_by_text(re.compile("没有符合条件的邮箱"))).to_be_visible()
 
+                sibling.bring_to_front()
+                expect(
+                    sibling.get_by_text("邮箱不存在，或已在其他页面删除。")
+                ).to_be_visible(timeout=6500)
+                expect(old_row).to_have_count(0)
+                expect(sibling.get_by_role("button", name="更多操作")).to_have_count(0)
+                assert not eml.exists() and not attachment.exists()
+                sibling.close()
+
             case("mailbox-create-delete", boxes)
+
+            def partial_cleanup():
+                # A single synthetic, application-owned file is held by the fixture. The
+                # real delete transaction and warning header flow through the production API.
+                from unittest.mock import patch
+
+                eml, attachment = synthetic_message("qateam22@example.test")
+                unlink = Path.unlink
+
+                def locked(path, *args, **kwargs):
+                    if path == attachment:
+                        raise PermissionError("simulated busy synthetic attachment")
+                    return unlink(path, *args, **kwargs)
+
+                go("/mailboxes/24")
+                expect(btn("验收验证码 234567")).to_be_visible()
+                btn("更多操作").click()
+                p.get_by_role("menuitem", name="删除邮箱").click()
+                with patch.object(Path, "unlink", locked):
+                    with p.expect_response(
+                        lambda r: (
+                            r.request.method == "DELETE"
+                            and r.url.endswith("/api/mailboxes/24")
+                        )
+                    ) as req:
+                        btn("确认删除").click()
+                    assert (
+                        req.value.status == 204
+                        and req.value.headers.get("x-mailbox-cleanup-warning")
+                        == "incomplete"
+                    )
+                p.wait_for_url("**/mailboxes")
+                expect(p.get_by_text(re.compile("部分附件文件未清理"))).to_be_visible()
+                assert not eml.exists() and attachment.exists()
+                attachment.unlink()
+
+            case("mailbox-partial-file-cleanup", partial_cleanup)
 
             def imports():
                 go("/mailboxes")
@@ -619,7 +696,7 @@ def run(repo, out, chrome, only=None):
                 btn("重新加载").click()
                 expect(txt("邮件不存在")).to_be_visible()
                 go("/mailboxes/99999")
-                expect(txt("邮箱不存在")).to_be_visible()
+                expect(txt("邮箱不存在，或已在其他页面删除。")).to_be_visible()
 
             case("not-found-details", missing)
 
