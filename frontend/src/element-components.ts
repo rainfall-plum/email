@@ -3,7 +3,7 @@ import {
   ElAlert, ElAside, ElButton, ElCard, ElCol, ElContainer, ElDescriptions,
   ElDialog, ElDivider, ElDropdown, ElEmpty, ElForm, ElHeader, ElIcon, ElInput, ElInputNumber,
   ElLink, ElLoading, ElMain, ElMenu, ElMessage, ElMessageBox, ElPagination,
-  ElRadioButton, ElRadioGroup, ElResult, ElRow, ElSelect, ElTable, ElTabs,
+  ElRadio, ElResult, ElRow, ElSelect, ElTable, ElTabs,
   ElTag, provideGlobalConfig,
 } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
@@ -14,7 +14,7 @@ const controls = [
   ElAlert, ElAside, ElButton, ElCard, ElCol, ElContainer, ElDescriptions,
   ElDialog, ElDivider, ElDropdown, ElEmpty, ElForm, ElHeader, ElIcon, ElInput, ElInputNumber,
   ElLink, ElLoading, ElMain, ElMenu, ElMessage, ElMessageBox, ElPagination,
-  ElRadioButton, ElRadioGroup, ElResult, ElRow, ElSelect, ElTable, ElTabs, ElTag,
+  ElRadio, ElResult, ElRow, ElSelect, ElTable, ElTabs, ElTag,
 ]
 
 export function installEmailControls(app: App) {

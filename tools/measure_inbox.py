@@ -80,7 +80,12 @@ def main():
                 cwd=root, env=env, pass_fds=(listener.fileno(),), stdout=log, stderr=log,
             )
             try:
-                with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=5) as client:
+                # Fresh connections avoid inherited-socket delayed ACK variance between
+                # tiny and full-body responses. This is not a throughput test.
+                with httpx.Client(
+                    base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=5,
+                    limits=httpx.Limits(max_keepalive_connections=0),
+                ) as client:
                     for _ in range(100):
                         if service.poll() is not None:
                             break
