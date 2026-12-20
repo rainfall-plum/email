@@ -606,7 +606,7 @@ def run(repo, out, chrome, only=None):
                 expect(row.get_by_text("等待发送", exact=True)).to_be_visible()
                 expect(dialog("重试确认")).not_to_be_visible()
                 p.locator(".el-select__wrapper").first.click()
-                p.get_by_role("option", name="已交给 Postfix", exact=True).click()
+                p.get_by_role("option", name="发信服务已接收", exact=True).click()
                 expect(
                     p.locator("article.outbound-row").filter(has_text="场景：sent (1)")
                 ).to_have_count(1)

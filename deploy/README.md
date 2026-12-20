@@ -40,3 +40,7 @@
 - Nginx 对外只开放 80/443；SMTP 25 仅由 Postfix 接收。
 - 不要把 `.env`、私钥、数据库、附件或日志提交到 Git。
 - 上线前替换全部 `REPLACE_WITH_*` 占位符。
+
+## 发件中继
+
+出站直发受限时，参见 [Email 独立认证 SMTP 中继](SMTP-RELAY.md)。本机收件 Postfix 配置保持独立。

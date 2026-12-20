@@ -9,7 +9,7 @@ import type { OutboundEmail, OutboundStatus } from '../types'
 import { formatDate } from '../utils/email'
 
 const router = useRouter()
-const labels: Record<OutboundStatus, string> = { queued: '等待发送', sending: '正在发送', sent: '已交给 Postfix', retrying: '等待重试', failed: '发送失败' }
+const labels: Record<OutboundStatus, string> = { queued: '等待发送', sending: '正在发送', sent: '发信服务已接收', retrying: '等待重试', failed: '发送失败' }
 const rows = ref<OutboundEmail[]>([]); const total = ref(0); const page = ref(1); const pageSize = ref(20)
 const status = ref('all'); const sort = ref('created_desc'); const loading = ref(false); const error = ref(false)
 const selected = ref<OutboundEmail | null>(null); const dialog = ref(false); const detailLoading = ref(false); const detailError = ref(false)
@@ -79,7 +79,7 @@ onBeforeUnmount(() => { enabled = false; generation++; detailGeneration++; clear
     </article>
     <p v-if="!rows.length && !error" class="empty-line">{{ loading ? '正在加载发送记录…' : status === 'all' ? '还没有发送记录。提交邮件后可在这里查看进度。' : '当前筛选下没有发送记录。' }}</p>
     <div class="table-footer"><span class="muted">共 {{ total }} 封 · 每 5 秒检查状态</span><el-pagination v-model:current-page="page" :page-size="pageSize" :total="total" :page-sizes="[10, 20, 50, 100]" :pager-count="5" layout="sizes, prev, pager, next" @update:page-size="pageSizeChanged" /></div>
-    <p class="overview-note">已交给 Postfix 不代表收件人已收到。最多尝试 5 次，失败后依次间隔 1、5、15、30 分钟重试。</p>
+    <p class="overview-note">发信服务已接收，不代表收件人已收到。最多尝试 5 次，失败后依次间隔 1、5、15、30 分钟重试。</p>
   </section>
   <el-dialog v-model="dialog" title="发送详情" width="min(760px, 94vw)">
     <div v-loading="detailLoading">
