@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { isAuthFailure } from '../utils/session'
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import LoadNotice from '../components/LoadNotice.vue'
 import { getApiErrorMessage, tagApi } from '../api'
@@ -17,6 +17,7 @@ const dialogVisible = ref(false)
 const dialogMode = ref<'create' | 'edit'>('create')
 const editingTag = ref<Tag | null>(null)
 const editName = ref('')
+const dialogBusy = computed(() => creating.value || renamingId.value !== null)
 
 async function load() { loading.value = true; try { tags.value = await tagApi.list(); failed.value = false } catch (error) { if (!isAuthFailure(error)) failed.value = true } finally { loading.value = false } }
 async function create() {
@@ -32,7 +33,7 @@ function openRename(tag: Tag) {
   editingTag.value = tag; editName.value = tag.name; dialogMode.value = 'edit'; dialogVisible.value = true
 }
 function openCreate() { if (creating.value || renamingId.value !== null) return; name.value = ''; dialogMode.value = 'create'; dialogVisible.value = true }
-function closeDialog() { if (!creating.value && renamingId.value === null) dialogVisible.value = false }
+function closeDialog() { if (!dialogBusy.value) dialogVisible.value = false }
 async function rename() {
   if (!editingTag.value || renamingId.value !== null) return
   const value = editName.value.trim()
@@ -64,5 +65,5 @@ onMounted(load)
     </el-dropdown></div>
     <p v-if="!tags.length && !failed" class="empty-line">{{ loading ? '正在加载标签…' : '还没有标签，增加标签后可用于整理邮箱。' }}</p>
   </section>
-  <el-dialog v-model="dialogVisible" :title="dialogMode === 'create' ? '增加标签' : '修改标签'" width="min(420px, calc(100vw - 32px))" class="tag-dialog" :close-on-click-modal="!creating && renamingId === null" :close-on-press-escape="!creating && renamingId === null"><el-form @submit.prevent="dialogMode === 'create' ? create() : rename()"><el-form-item label="标签名称" required><el-input v-if="dialogMode === 'create'" v-model="name" maxlength="64" autofocus /><el-input v-else v-model="editName" maxlength="64" autofocus /></el-form-item><div class="dialog-form-submit"><el-button :disabled="creating || renamingId !== null" @click="closeDialog">取消</el-button><el-button type="primary" native-type="submit" :loading="creating || renamingId !== null">{{ dialogMode === 'create' ? '创建' : '保存' }}</el-button></div></el-form></el-dialog>
+  <el-dialog v-model="dialogVisible" :title="dialogMode === 'create' ? '增加标签' : '修改标签'" width="min(420px, calc(100vw - 32px))" class="tag-dialog" :close-on-click-modal="!dialogBusy" :close-on-press-escape="!dialogBusy" :show-close="!dialogBusy"><el-form :disabled="dialogBusy" @submit.prevent="dialogMode === 'create' ? create() : rename()"><el-form-item label="标签名称" required><el-input v-if="dialogMode === 'create'" v-model="name" maxlength="64" autofocus /><el-input v-else v-model="editName" maxlength="64" autofocus /></el-form-item><div class="dialog-form-submit"><el-button :disabled="dialogBusy" @click="closeDialog">取消</el-button><el-button type="primary" native-type="submit" :loading="creating || renamingId !== null">{{ dialogMode === 'create' ? '创建' : '保存' }}</el-button></div></el-form></el-dialog>
 </template>

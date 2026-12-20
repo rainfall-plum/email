@@ -56,7 +56,7 @@ it('shows a neutral startup state until the first route is resolved', async () =
   current.name = undefined
   try {
     await flushPromises()
-    expect(wrapper.get('[role="status"]').text()).toContain('正在加载邮箱工作台')
+    expect(wrapper.get('[role="status"]').text()).toContain('正在加载邮件工作台')
     expect(wrapper.find('.app-shell').exists()).toBe(false)
   } finally {
     current.name = '设置'

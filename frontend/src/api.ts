@@ -1,4 +1,4 @@
-import axios from 'axios'
+import axios, { type AxiosProgressEvent } from 'axios'
 import { clearSession, establishSession, isAuthFailure } from './utils/session'
 import type { OutboundDraft, OutboundEmail } from './types'
 
@@ -127,8 +127,9 @@ export const mailboxApi = {
 
 export const emailApi = {
   async get(id: number, signal?: AbortSignal) { return (await api.get<EmailItem>(`/emails/${id}`, signal ? { signal } : undefined)).data },
-  async downloadAttachment(id: number) {
-    return (await api.get<Blob>(`/attachments/${id}/download`, { responseType: 'blob' })).data
+  async downloadAttachment(id: number, options?: { signal: AbortSignal; onDownloadProgress: (event: AxiosProgressEvent) => void }) {
+    // Allow a slower file transfer without extending the ordinary API timeout.
+    return (await api.get<Blob>(`/attachments/${id}/download`, { responseType: 'blob', timeout: 120_000, ...options })).data
   },
 }
 

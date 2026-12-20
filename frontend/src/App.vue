@@ -5,10 +5,11 @@ import { DataAnalysis, Menu, MessageBox, PriceTag, Setting, SwitchButton, EditPe
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { authApi } from './api'
+import { pendingDestination, warmRoute } from './route-preload'
 import ThemeSwitcher from './components/ThemeSwitcher.vue'
 import RouteLoadFailure from './components/RouteLoadFailure.vue'
 import { hasAccessToken } from './utils/email'
-import { routeProfileFailure } from './utils/route-profile-failure'
+import { routeAssetFailure, routeProfileFailure } from './utils/route-profile-failure'
 import { LOGIN_MESSAGES, synchronizeSession, type LoginReason } from './utils/session'
 
 const route = useRoute()
@@ -21,6 +22,11 @@ async function retryNavigation() {
   if (!destination || retryingNavigation.value) return
   retryingNavigation.value = true
   try {
+    if (routeAssetFailure.value) {
+      const url = new URL(router.resolve(destination).href, window.location.href)
+      if (url.origin === window.location.origin) window.location.assign(url.href)
+      return
+    }
     if (!route.name) await router.replace(destination)
     else await router.push(destination)
   } finally {
@@ -86,10 +92,10 @@ onBeforeUnmount(() => { viewport?.removeEventListener('change', sizeChanged); wi
 
 <template>
   <div v-if="routeProfileFailure && (!route.name || isLogin)" class="route-failure-standalone">
-    <RouteLoadFailure :retrying="retryingNavigation" @retry="retryNavigation" />
+    <RouteLoadFailure :retrying="retryingNavigation" :reload-required="routeAssetFailure" @retry="retryNavigation" />
   </div>
   <main v-else-if="!route.name" class="route-failure-standalone" aria-busy="true">
-    <p class="muted" role="status">正在加载邮箱工作台…</p>
+    <p class="muted" role="status">正在加载邮件工作台…</p>
   </main>
   <router-view v-else-if="isLogin" />
   <main v-else-if="isPublicNotFound" id="main-content" class="route-failure-standalone" tabindex="-1">
@@ -98,9 +104,9 @@ onBeforeUnmount(() => { viewport?.removeEventListener('change', sizeChanged); wi
   <div v-else class="app-shell">
     <a class="skip-link" href="#main-content">跳转到主要内容</a>
     <aside id="main-navigation" ref="drawer" class="side-panel" :class="{ 'is-mobile-open': mobileNavOpen }" :inert="compact && !mobileNavOpen" @keydown="onMenuKey">
-      <div class="brand"><el-icon aria-hidden="true"><MessageBox /></el-icon>Mailbox</div>
+      <div class="brand"><img class="brand-mark" src="/mail-mark.svg" alt="" width="22" height="22" />邮件工作台</div>
       <nav aria-label="主导航" class="main-menu">
-        <router-link v-for="link in links" :key="link.path" :to="link.path" :class="{ 'is-active': activeMenu === link.path }" :aria-current="activeMenu === link.path ? 'page' : undefined" @click="mobileNavOpen && closeMenu()">
+        <router-link v-for="link in links" :key="link.path" :to="link.path" :class="{ 'is-active': activeMenu === link.path, 'is-pending': pendingDestination === link.path }" :aria-current="activeMenu === link.path ? 'page' : undefined" @pointerenter="warmRoute(link.path)" @focus="warmRoute(link.path)" @click="mobileNavOpen && closeMenu()">
           <el-icon aria-hidden="true"><component :is="link.icon" /></el-icon>{{ link.label }}
         </router-link>
       </nav>
@@ -109,11 +115,11 @@ onBeforeUnmount(() => { viewport?.removeEventListener('change', sizeChanged); wi
     <div v-if="mobileNavOpen" class="mobile-nav-overlay" aria-hidden="true" @click="closeMenu"></div>
     <div class="workspace" :inert="compact && mobileNavOpen">
       <header class="topbar">
-        <div class="topbar-title"><button ref="menuButton" class="mobile-menu-button quiet-button" type="button" aria-controls="main-navigation" :aria-expanded="mobileNavOpen" aria-label="打开主导航" @click="openMenu"><el-icon><Menu /></el-icon></button><span>邮箱工作台</span></div>
+        <div class="topbar-title"><button ref="menuButton" class="mobile-menu-button quiet-button" type="button" aria-controls="main-navigation" :aria-expanded="mobileNavOpen" aria-label="打开主导航" @click="openMenu"><el-icon><Menu /></el-icon></button><span>邮件工作台</span><span v-if="pendingDestination && route.name" class="navigation-status" role="status">正在切换…</span></div>
         <ThemeSwitcher />
       </header>
       <main id="main-content" class="content-area" tabindex="-1">
-        <RouteLoadFailure v-if="routeProfileFailure" :retrying="retryingNavigation" @retry="retryNavigation" />
+        <RouteLoadFailure v-if="routeProfileFailure" :retrying="retryingNavigation" :reload-required="routeAssetFailure" @retry="retryNavigation" />
         <router-view />
       </main>
     </div>

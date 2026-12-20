@@ -2,6 +2,8 @@ services:
   api:
     env_file:
       - /etc/email-platform/app.env
+      - path: /etc/email-platform/resend.smtp.env
+        required: false
     environment:
       EMAIL_ENVIRONMENT: production
       EMAIL_DATABASE_URL: sqlite:////app/data/database.sqlite

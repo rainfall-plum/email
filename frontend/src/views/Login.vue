@@ -30,7 +30,7 @@ async function submit() {
   <div class="login-page">
     <div class="login-theme"><ThemeSwitcher /></div>
     <el-card class="login-card">
-      <div class="brand login-brand">Mailbox</div><h1>管理员登录</h1>
+      <div class="brand login-brand"><img class="brand-mark" src="/mail-mark.svg" alt="" width="22" height="22" />邮件工作台</div><h1>管理员登录</h1>
 
       <el-form @submit.prevent="submit" label-position="top">
         <el-form-item label="管理员用户名"><el-input v-model="form.username" autocomplete="username" placeholder="输入管理员用户名" /></el-form-item>

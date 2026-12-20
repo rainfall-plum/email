@@ -1,16 +1,16 @@
 <script setup lang="ts">
-defineProps<{ retrying: boolean }>()
+defineProps<{ retrying: boolean; reloadRequired?: boolean }>()
 defineEmits<{ retry: [] }>()
 </script>
 
 <template>
   <section class="route-load-error" aria-labelledby="route-load-error-title">
     <div role="alert">
-      <h2 id="route-load-error-title">暂时无法验证登录状态</h2>
-      <p>检查网络或等服务恢复后再试。当前会话未退出。</p>
+      <h2 id="route-load-error-title">{{ reloadRequired ? '暂时无法加载此页面' : '暂时无法验证登录状态' }}</h2>
+      <p>{{ reloadRequired ? '页面文件没有加载完成。请重新加载后再试。' : '检查网络或等服务恢复后再试。当前会话未退出。' }}</p>
     </div>
     <button class="quiet-button" type="button" :disabled="retrying" @click="$emit('retry')">
-      {{ retrying ? '正在验证…' : '重试' }}
+      {{ reloadRequired ? '重新加载页面' : retrying ? '正在验证…' : '重试' }}
     </button>
   </section>
 </template>

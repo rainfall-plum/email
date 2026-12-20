@@ -6,6 +6,8 @@ import MailboxDetail from '../views/MailboxDetail.vue'
 import Mailboxes from '../views/Mailboxes.vue'
 import OutboundRecords from '../views/OutboundRecords.vue'
 import Settings from '../views/Settings.vue'
+import Tags from '../views/Tags.vue'
+import LoadNotice from '../components/LoadNotice.vue'
 import UsernameImport from '../components/UsernameImport.vue'
 import { adminApi, mailboxApi, outboundApi, settingsApi, tagApi } from '../api'
 import type { EmailSummary } from '../types'
@@ -14,8 +16,8 @@ const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }))
 const state = reactive({ path: '/mailboxes/1', params: { id: '1' }, query: {} })
 vi.mock('vue-router', () => ({ useRouter: () => router, useRoute: () => state }))
 vi.mock('../api', () => ({
-  adminApi: { profile: vi.fn() }, mailboxApi: { list: vi.fn(), get: vi.fn(), emails: vi.fn(), remove: vi.fn() }, settingsApi: { list: vi.fn() },
-  outboundApi: { list: vi.fn() }, tagApi: { list: vi.fn() },
+  adminApi: { profile: vi.fn() }, mailboxApi: { list: vi.fn(), get: vi.fn(), emails: vi.fn(), remove: vi.fn(), create: vi.fn(), batch: vi.fn() }, settingsApi: { list: vi.fn() },
+  outboundApi: { list: vi.fn() }, tagApi: { list: vi.fn(), create: vi.fn(), update: vi.fn() },
   isRequestCanceled: () => false, getApiErrorMessage: (_: unknown, fallback: string) => fallback,
 }))
 let wrapper: VueWrapper
@@ -111,6 +113,58 @@ describe('mail workspace workflow regressions', () => {
     expect((wrapper.find('.setting-editor input').element as HTMLInputElement).value).toBe('draft.test')
     await wrapper.findAll('[role="tab"]').find(el => el.text().includes('管理员账户'))!.trigger('click'); await flushPromises()
     expect(adminApi.profile).toHaveBeenCalledTimes(1)
+  })
+  it('sets one pending retry even if multiple settings retry events arrive together', async () => {
+    const value = [{ key: 'maildomain', label: '域名', value: 'fixture.test', editable: true, requires_restart: false }]
+    let finish!: (rows: typeof value) => void
+    vi.mocked(settingsApi.list).mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    wrapper = mount(Settings, mountOptions); await flushPromises()
+    const retry = wrapper.findComponent(LoadNotice)
+    retry.vm.$emit('retry'); retry.vm.$emit('retry'); await flushPromises()
+    expect(settingsApi.list).toHaveBeenCalledTimes(2)
+    expect(retry.find('button').attributes('disabled')).toBeDefined()
+    finish(value); await flushPromises()
+    expect(wrapper.findComponent(LoadNotice).exists()).toBe(false)
+  })
+  it.each(['create', 'rename'] as const)('keeps tag %s dialog and input locked until server response', async (operation) => {
+    let fail!: (reason: Error) => void
+    vi.mocked(tagApi.list).mockResolvedValue([{ id: 1, name: '原标签' }])
+    vi.mocked(operation === 'create' ? tagApi.create : tagApi.update)
+      .mockImplementation(() => new Promise((_, reject) => { fail = reject }))
+    vi.spyOn(ElMessage, 'error').mockReturnValue({ close: vi.fn() })
+    wrapper = mount(Tags, mountOptions); await flushPromises()
+    if (operation === 'rename') wrapper.findComponent(ElDropdown).vm.$emit('command', 'rename')
+    else await wrapper.find('.page-actions button:last-child').trigger('click')
+    await flushPromises()
+    await wrapper.find('.tag-dialog input').setValue('测试标签')
+    await wrapper.find('.tag-dialog form').trigger('submit'); await flushPromises()
+    expect(wrapper.find('.tag-dialog .el-dialog__headerbtn').exists()).toBe(false)
+    expect(wrapper.find('.tag-dialog input').attributes('disabled')).toBeDefined()
+    fail(new Error('local failure')); await flushPromises()
+    expect(wrapper.find('.tag-dialog .el-dialog__headerbtn').exists()).toBe(true)
+    expect(wrapper.find('.tag-dialog input').attributes('disabled')).toBeUndefined()
+    expect((wrapper.find('.tag-dialog input').element as HTMLInputElement).value).toBe('测试标签')
+  })
+  it.each(['create', 'batch'] as const)('locks both selected and available tags during mailbox %s', async (operation) => {
+    let fail!: (reason: Error) => void
+    vi.mocked(tagApi.list).mockResolvedValue([{ id: 1, name: '添加' }, { id: 2, name: '保留' }])
+    const rejectLater = () => new Promise<never>((_, reject) => { fail = reject })
+    if (operation === 'create') vi.mocked(mailboxApi.create).mockImplementation(rejectLater)
+    else vi.mocked(mailboxApi.batch).mockImplementation(rejectLater)
+    vi.spyOn(ElMessage, 'error').mockReturnValue({ close: vi.fn() })
+    wrapper = mount(Mailboxes, mountOptions); await flushPromises()
+    if (operation === 'batch') wrapper.findComponent(ElDropdown).vm.$emit('command', 'batch')
+    else await wrapper.find('.page-actions button').trigger('click')
+    await flushPromises()
+    const dialog = wrapper.find('.el-dialog')
+    if (operation === 'create') await dialog.find('input').setValue('valid')
+    await dialog.find('.tag-pill').trigger('click')
+    await dialog.find('form').trigger('submit'); await flushPromises()
+    expect(dialog.findAll('.tag-pill:disabled')).toHaveLength(2)
+    fail(new Error('local failure')); await flushPromises()
+    expect(dialog.findAll('.tag-pill:disabled')).toHaveLength(0)
+    expect(dialog.find('.tag-pill.is-selected').text()).toBe('添加')
   })
   it('separates initial server failure from a successful empty result', async () => {
     vi.mocked(outboundApi.list).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({items: [], total: 0})

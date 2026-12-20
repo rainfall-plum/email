@@ -19,7 +19,8 @@ const rows = ref<OutboundEmail[]>([]); const total = ref(0); const page = ref(1)
 const status = ref('all'); const sort = ref('created_desc'); const loading = ref(false); const error = ref(false)
 const selected = ref<OutboundEmail | null>(null); const dialog = ref(false); const detailLoading = ref(false); const detailError = ref(false)
 const detailId = ref<number | null>(null); const retrying = ref<number | null>(null)
-let enabled = false; let pending = false; let detailGeneration = 0
+const pollInterval = 5000
+let enabled = false; let pending = false; let detailGeneration = 0; let lastListSettled = 0
 let timer: ReturnType<typeof setTimeout> | undefined; let generation = 0; let listController: AbortController | undefined; let detailController: AbortController | undefined
 function sameRows(a: OutboundEmail[], b: OutboundEmail[], totalA: number, totalB: number) { return totalA === totalB && a.length === b.length && a.every((row, i) => { const next = b[i]; return next && row.id === next.id && row.updated_at === next.updated_at && row.status === next.status && row.attempt_count === next.attempt_count && row.last_error === next.last_error && row.next_attempt_at === next.next_attempt_at }) }
 async function load(background = false) {
@@ -34,12 +35,18 @@ async function load(background = false) {
     if (request !== generation) return
     if (!sameRows(rows.value, data.items, total.value, data.total)) { rows.value = data.items; total.value = data.total }
     error.value = false
-  } catch (cause) { if (request === generation && !isRequestCanceled(cause)) error.value = true } finally { if (request === generation) { loading.value = false; pending = false; schedule() } }
+  } catch (cause) { if (request === generation && !isRequestCanceled(cause)) error.value = true } finally { if (request === generation) { loading.value = false; pending = false; lastListSettled = Date.now(); schedule() } }
 }
 function filter() { if (page.value !== 1) page.value = 1; else void load() }
 function pageSizeChanged(size: number) { pageSize.value = size; page.value = 1 }
 watch([page, pageSize], () => { void load() })
-function schedule() { clearTimeout(timer); if (enabled && !document.hidden && !dialog.value && !pending) timer = setTimeout(() => { void load(true) }, 5000) }
+function schedule(delay = pollInterval) { clearTimeout(timer); if (enabled && !document.hidden && !dialog.value && !pending) timer = setTimeout(() => { void load(true) }, delay) }
+function resumeAfterDetails() {
+  if (!enabled || document.hidden || pending) return
+  const remaining = pollInterval - (Date.now() - lastListSettled)
+  if (remaining > 0) schedule(Math.min(remaining, pollInterval))
+  else void load(true)
+}
 function visibilityChanged() { clearTimeout(timer); if (!document.hidden && !dialog.value && !pending) void load(true) }
 async function details(id: number) {
   if (detailLoading.value && dialog.value && detailId.value === id) return
@@ -71,7 +78,7 @@ async function retry(row: OutboundEmail) {
 }
 watch(dialog, value => {
   if (value) clearTimeout(timer)
-  else { ++detailGeneration; detailController?.abort(); detailLoading.value = false; schedule() }
+  else { ++detailGeneration; detailController?.abort(); detailLoading.value = false; resumeAfterDetails() }
 })
 function openRequestedTask() {
   const task = Number(route.query.task)

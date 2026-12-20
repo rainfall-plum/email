@@ -16,6 +16,7 @@ const savingKey = ref<string | null>(null)
 const activeTab = ref<'config' | 'account'>('config')
 
 async function load() {
+  if (loading.value || savingKey.value !== null) return
   loading.value = true
   try {
     const next = await settingsApi.list()
@@ -26,12 +27,12 @@ async function load() {
   } catch (cause) { if (!isAuthFailure(cause)) error.value = true } finally { loading.value = false }
 }
 async function save(item: SystemSetting) {
-  if (!item.editable || savingKey.value !== null || drafts.value[item.key] === item.value) return
+  const nextValue = drafts.value[item.key]
+  if (!item.editable || loading.value || savingKey.value !== null || !nextValue?.trim() || nextValue === item.value) return
   savingKey.value = item.key
   try { await ElMessageBox.confirm(`确认保存“${item.label}”的新值吗？`, '保存配置', { type: 'warning' }) }
   catch { savingKey.value = null; return }
-  savingKey.value = item.key
-  try { const updated = await settingsApi.update(item.key, drafts.value[item.key] ?? ''); drafts.value[item.key] = updated.value; settings.value = settings.value.map((value) => value.key === item.key ? updated : value); ElMessage.success('配置已保存') }
+  try { const updated = await settingsApi.update(item.key, nextValue); drafts.value[item.key] = updated.value; settings.value = settings.value.map((value) => value.key === item.key ? updated : value); ElMessage.success('配置已保存') }
   catch (error) { if (!isAuthFailure(error)) ElMessage.error(getApiErrorMessage(error, '配置保存失败')) }
   finally { savingKey.value = null }
 }
@@ -42,7 +43,7 @@ onMounted(load)
   <div class="page-heading"><h1>系统设置</h1><el-button v-if="activeTab === 'config'" :loading="loading" :disabled="!!savingKey" @click="load">刷新配置</el-button></div>
   <el-tabs v-model="activeTab" class="settings-tabs" aria-label="设置分区">
     <el-tab-pane label="系统配置" name="config">
-      <LoadNotice v-if="error" message="配置加载失败，请检查连接后重试。" @retry="load" />
+      <LoadNotice v-if="error" message="配置加载失败，请检查连接后重试。" :busy="loading || !!savingKey" @retry="load" />
       <section class="settings-list" aria-label="配置项" :aria-busy="loading">
         <div v-for="item in settings" :key="item.key" class="setting-row">
           <div><strong>{{ item.label }}</strong><small>{{ item.editable ? '可在线修改' : '只读' }}{{ item.requires_restart ? ' · 修改后需重启' : '' }}</small></div>

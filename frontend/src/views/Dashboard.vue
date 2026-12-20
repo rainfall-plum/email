@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { warmRoute } from '../route-preload'
 import { dashboardApi } from '../api'
 import type { DashboardStats } from '../types'
 const stats = ref<DashboardStats>()
 const loading = ref(false)
 const failed = ref(false)
-const router = useRouter()
 const metrics = [
   { key: 'unread_email_count', label: '未读邮件', action: '查看邮箱', to: '/mailboxes?sort=unread_desc' },
   { key: 'email_count', label: '已接收邮件', action: '按最近收件查看', to: '/mailboxes?sort=latest_email_desc' },
@@ -27,8 +26,8 @@ onMounted(load)
   <section class="metric-list" aria-label="邮箱统计" :aria-busy="loading">
     <div v-for="metric in metrics" :key="metric.key" class="metric-row">
       <span>{{ metric.label }}</span><strong>{{ stats?.[metric.key] ?? '—' }}</strong>
-      <button class="text-action" type="button" @click="router.push(metric.to)">{{ metric.action }}</button>
+      <router-link class="text-action" :to="metric.to" @pointerenter="warmRoute(metric.to)" @focus="warmRoute(metric.to)">{{ metric.action }}</router-link>
     </div>
   </section>
-  <p class="overview-note">运行环境和邮件保留策略可在<button type="button" class="text-action" @click="router.push('/settings')">系统设置</button>中查看。</p>
+  <p class="overview-note">运行环境和邮件保留策略可在<router-link class="text-action" to="/settings" @pointerenter="warmRoute('/settings')" @focus="warmRoute('/settings')">系统设置</router-link>中查看。</p>
 </template>
