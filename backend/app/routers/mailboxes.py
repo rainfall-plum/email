@@ -33,13 +33,15 @@ route_logger = get_logger("mailbox_api")
 
 
 @router.post("/import-usernames")
-async def post_import_usernames(
+def post_import_usernames(
     file: UploadFile = File(...),
     admin: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> dict:
     try:
-        content = await file.read(MAX_IMPORT_BYTES + 1)
+        # FastAPI runs sync routes in its worker pool; JSON parsing and SQLite
+        # work must not block unrelated requests on the ASGI event loop.
+        content = file.file.read(MAX_IMPORT_BYTES + 1)
         usernames = parse_username_file(file.filename, content)
         return import_usernames(db, get_settings(), usernames, admin.id)
     except UsernameImportError as exc:
@@ -50,7 +52,7 @@ async def post_import_usernames(
         route_logger.error("Username upload failed actor_id=%s type=%s", admin.id, type(exc).__name__)
         raise HTTPException(status_code=500, detail={"code": "import_failed", "message": "文件上传失败，请稍后重试"}) from None
     finally:
-        await file.close()
+        file.file.close()
 
 
 def _response(mailbox, metrics: tuple[int, int, object | None] | None = None) -> MailboxResponse:

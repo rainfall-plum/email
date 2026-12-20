@@ -56,8 +56,10 @@ def _prune_overflow(db: Session, mailbox: Mailbox, keep: int) -> list[tuple[int,
         .where(Email.mailbox_id == mailbox.id)
         .order_by(Email.received_at.desc(), Email.id.desc())
         .offset(keep)
-        .options(load_only(Email.id, Email.eml_path),
-                 selectinload(Email.attachments).load_only(Attachment.id, Attachment.file_path))
+        .options(
+            load_only(Email.id, Email.mailbox_id, Email.eml_path),
+            selectinload(Email.attachments).load_only(Attachment.id, Attachment.email_id, Attachment.file_path),
+        )
     )
     expired = []
     for old_email in victims:
