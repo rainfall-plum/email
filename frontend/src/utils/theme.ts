@@ -11,13 +11,15 @@ export const THEME_OPTIONS: Array<{ value: ThemeMode; label: string }> = [
 
 const STORAGE_KEY = 'email_theme_mode'
 const theme = ref<ThemeMode>(readTheme())
-let mediaQuery: MediaQueryList | null = null
-
 function readTheme(): ThemeMode {
-  const value = localStorage.getItem(STORAGE_KEY)
-  return value === 'dark' || value === 'white' || value === 'paper' || value === 'system'
-    ? value
-    : 'system'
+  try {
+    const value = localStorage.getItem(STORAGE_KEY)
+    return value === 'dark' || value === 'white' || value === 'paper' || value === 'system'
+      ? value
+      : 'system'
+  } catch {
+    return 'system'
+  }
 }
 function applyTheme(value: ThemeMode) {
   document.documentElement.dataset.theme = value
@@ -25,17 +27,18 @@ function applyTheme(value: ThemeMode) {
 
 export function initializeTheme() {
   applyTheme(theme.value)
-  mediaQuery ??= window.matchMedia?.('(prefers-color-scheme: dark)') ?? null
-  mediaQuery?.addEventListener('change', () => {
-    if (theme.value === 'system') applyTheme('system')
-  })
 }
 
 export function useTheme() {
   function setTheme(value: ThemeMode) {
     theme.value = value
-    localStorage.setItem(STORAGE_KEY, value)
     applyTheme(value)
+    try {
+      localStorage.setItem(STORAGE_KEY, value)
+      return true
+    } catch {
+      return false
+    }
   }
 
   return { theme, setTheme, options: THEME_OPTIONS }

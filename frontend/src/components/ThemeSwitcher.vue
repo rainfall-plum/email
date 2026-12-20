@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Monitor, Moon, Sunny, Tickets } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { useTheme } from '../utils/theme'
@@ -13,7 +14,10 @@ async function toggle() {
   if (open.value) return close()
   open.value = true; await nextTick(); root.value?.querySelector<HTMLElement>('.is-selected')?.focus()
 }
-function choose(value: typeof theme.value) { setTheme(value); void close() }
+function choose(value: typeof theme.value) {
+  if (!setTheme(value)) ElMessage.warning('背景已切换，浏览器未保存此设置。')
+  void close()
+}
 function onKey(event: KeyboardEvent) { if (event.key === 'Escape' && open.value) { event.preventDefault(); void close() } }
 function onOutside(event: MouseEvent) { const target = event.target as Node; if (root.value && !root.value.contains(target)) open.value = false }
 onMounted(() => document.addEventListener('click', onOutside, true))

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { hasAccessToken, sanitizeHtmlForPreview } from '../utils/email'
 import { initializeTheme, THEME_OPTIONS, useTheme } from '../utils/theme'
@@ -43,5 +43,20 @@ describe('frontend safety helpers', () => {
 
     setTheme('dark')
     expect(document.documentElement.dataset.theme).toBe('dark')
+  })
+
+  it('applies the selected theme even when browser storage refuses the write', () => {
+    localStorage.setItem('email_theme_mode', 'white')
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Full', 'QuotaExceededError')
+    })
+    try {
+      expect(useTheme().setTheme('paper')).toBe(false)
+      expect(useTheme().theme.value).toBe('paper')
+      expect(document.documentElement.dataset.theme).toBe('paper')
+      expect(localStorage.getItem('email_theme_mode')).toBe('white')
+    } finally {
+      write.mockRestore()
+    }
   })
 })
