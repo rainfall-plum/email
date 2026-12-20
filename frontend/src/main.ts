@@ -1,11 +1,12 @@
 import { createApp } from 'vue'
-import ElementPlus from 'element-plus'
-import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import 'element-plus/dist/index.css'
+import { installEmailControls } from './element-components'
+import './element-styles'
 import './styles.css'
 import App from './App.vue'
 import router from './router'
 import { initializeTheme } from './utils/theme'
 
 initializeTheme()
-createApp(App).use(router).use(ElementPlus, { locale: zhCn }).mount('#app')
+const app = createApp(App)
+installEmailControls(app)
+app.use(router).mount('#app')

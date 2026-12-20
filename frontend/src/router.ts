@@ -1,18 +1,19 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
-import Dashboard from './views/Dashboard.vue'
-import EmailDetail from './views/EmailDetail.vue'
-import Login from './views/Login.vue'
-import MailboxDetail from './views/MailboxDetail.vue'
-import Mailboxes from './views/Mailboxes.vue'
-import Tags from './views/Tags.vue'
-import Settings from './views/Settings.vue'
-import NotFound from './views/NotFound.vue'
-import OutboundCompose from './views/OutboundCompose.vue'
-import OutboundRecords from './views/OutboundRecords.vue'
 import { hasAccessToken } from './utils/email'
 import { adminApi } from './api'
 import { clearSession, isAuthFailure } from './utils/session'
+
+const Dashboard = () => import('./views/Dashboard.vue')
+const EmailDetail = () => import('./views/EmailDetail.vue')
+const Login = () => import('./views/Login.vue')
+const MailboxDetail = () => import('./views/MailboxDetail.vue')
+const Mailboxes = () => import('./views/Mailboxes.vue')
+const Tags = () => import('./views/Tags.vue')
+const Settings = () => import('./views/Settings.vue')
+const NotFound = () => import('./views/NotFound.vue')
+const OutboundCompose = () => import('./views/OutboundCompose.vue')
+const OutboundRecords = () => import('./views/OutboundRecords.vue')
 
 const router = createRouter({
   history: createWebHistory(),
