@@ -296,3 +296,109 @@ def test_api_auth_pagination_retry_and_safe_errors(queue, monkeypatch):
             assert response.status_code == 500 and "private" not in response.text and "SQL" not in response.text
     finally:
         app.dependency_overrides.clear()
+
+
+_RELAY_SETTINGS = {
+    "smtp_mode": "relay",
+    "smtp_host": "relay.example.test",
+    "smtp_port": 587,
+    "smtp_tls": "starttls",
+    "smtp_username": "fixture-account",
+    "smtp_password": "fixture-app-password",
+}
+
+
+def test_relay_configuration_defaults_and_loads_sensitive_environment(monkeypatch):
+    assert Settings().smtp_mode == "local"
+    for key, value in _RELAY_SETTINGS.items():
+        monkeypatch.setenv(f"EMAIL_{key.upper()}", str(value))
+    settings = Settings()
+    assert settings.smtp_mode == "relay" and settings.smtp_port == 587
+    assert settings.smtp_username.get_secret_value() == _RELAY_SETTINGS["smtp_username"]
+    assert settings.smtp_password.get_secret_value() == _RELAY_SETTINGS["smtp_password"]
+    for value in (_RELAY_SETTINGS["smtp_username"], _RELAY_SETTINGS["smtp_password"]):
+        assert value not in repr(settings)
+        assert value not in settings.model_dump_json()
+
+
+@pytest.mark.parametrize("change", [
+    {"smtp_host": None}, {"smtp_port": None}, {"smtp_tls": None},
+    {"smtp_port": 0}, {"smtp_port": 65536}, {"smtp_tls": "plaintext"},
+    {"smtp_host": "smtp://relay.example.test"}, {"smtp_host": "relay.example.test:587"},
+    {"smtp_host": "relay.example.test\n"}, {"smtp_username": None}, {"smtp_password": None},
+    {"smtp_password": " "}, {"smtp_username": "line\nbreak"},
+])
+def test_invalid_relay_configuration_rejected_without_printing_input(change):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError) as exc:
+        Settings(**(_RELAY_SETTINGS | change))
+    assert _RELAY_SETTINGS["smtp_password"] not in str(exc.value)
+    assert _RELAY_SETTINGS["smtp_username"] not in str(exc.value)
+
+
+def test_close_failure_after_success_does_not_resubmit_or_log_response(queue, monkeypatch, caplog):
+    settings = Settings(**_RELAY_SETTINGS)
+    row = enqueue(queue)
+    events = []
+
+    class Relay:
+        def __init__(self, host, port, timeout):
+            assert (host, port, timeout) == ("relay.example.test", 587, 10)
+        def starttls(self, *, context):
+            import ssl
+            assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+            events.append("encrypted")
+        def login(self, username, password):
+            assert username == settings.smtp_username.get_secret_value()
+            assert password == settings.smtp_password.get_secret_value()
+            events.append("authenticated")
+        def send_message(self, message, from_addr, to_addrs):
+            assert from_addr == row.sender and to_addrs == [row.recipient]
+            assert message["Message-ID"] == row.message_id and message.get_content_type() == "text/plain"
+            events.append("accepted")
+            return {}
+        def close(self):
+            events.append("closed")
+            raise OSError("sensitive text from relay or client")
+
+    monkeypatch.setattr(service, "_RelaySMTP", Relay)
+    assert service.process_one(queue[0], settings)
+    assert not service.process_one(queue[0], settings)
+    result = get(queue, row.id)
+    assert result.status == "sent" and result.attempt_count == 1 and not result.last_error
+    assert events == ["encrypted", "authenticated", "accepted", "closed"]
+    assert "sensitive text" not in caplog.text and settings.smtp_password.get_secret_value() not in caplog.text
+
+
+@pytest.mark.parametrize("code, retryable", [(432, False), (454, True), (534, False), (535, False)])
+def test_auth_errors_are_classified_without_adding_server_text(code, retryable):
+    repeat, message, category = service.classify_error(smtplib.SMTPAuthenticationError(code, b"provider-secret"))
+    assert repeat == retryable
+    assert category.startswith("relay_auth") and "provider-secret" not in message
+
+
+def test_relay_recovery_blocks_automatic_resubmission_after_unrecorded_acceptance(queue):
+    from sqlalchemy import event
+
+    factory, _settings = queue
+    settings = Settings(**_RELAY_SETTINGS)
+    row = enqueue(queue)
+    accepted = []
+
+    def accept(task):
+        accepted.append(task.id)
+        @event.listens_for(factory.class_, "before_commit", once=True)
+        def lose_status(_session):
+            raise RuntimeError("simulated failure to persist acceptance")
+
+    with pytest.raises(RuntimeError, match="persist acceptance"):
+        service.process_one(factory, settings, send=accept)
+    assert get(queue, row.id).status == "sending"
+    with factory() as db:
+        service.recover_sending(db, settings)
+    recovered = get(queue, row.id)
+    assert recovered.status == "failed" and recovered.last_error == service.RELAY_RESULT_UNKNOWN
+    assert recovered.next_attempt_at is None and recovered.attempt_count == 1
+    assert not service.process_one(factory, settings, send=accept)
+    assert accepted == [row.id]

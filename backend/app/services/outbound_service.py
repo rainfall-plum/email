@@ -4,16 +4,20 @@ from email.policy import SMTP
 from email.utils import format_datetime, make_msgid
 import smtplib
 import socket
+import ssl
 import re
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.config.logging import get_logger
+from app.config.settings import Settings, get_settings
 from app.models import Mailbox, OutboundEmail
 
 logger = get_logger("mail.outbound")
 RETRY_SECONDS = (60, 300, 900, 1800)
+SMTP_TIMEOUT = 10
+RELAY_RESULT_UNKNOWN = "中继接收结果未确认，请先核实是否已投递，再手动重试"
 
 
 def utcnow():
@@ -85,19 +89,101 @@ def build_message(row):
     return message
 
 
-def smtp_send(row):
-    # No authentication or credentials: the local Postfix owns external delivery/retries.
-    client = smtplib.SMTP("127.0.0.1", 25, timeout=10)
+class RelayDeliveryUncertain(RuntimeError):
+    """The connection was lost around DATA; resubmitting may duplicate delivery."""
+
+
+class RelayTLSUnavailable(RuntimeError):
+    """The configured TLS upgrade failed; never fall back to plaintext."""
+
+    def __init__(self, retryable: bool = False):
+        self.retryable = retryable
+
+
+class _RelayDataBoundary:
+    def data(self, message):
+        try:
+            return super().data(message)
+        except smtplib.SMTPResponseException:
+            # An explicit SMTP rejection is not an unknown outcome.
+            raise
+        except OSError:
+            # No final SMTP response could be read after starting the DATA step.
+            # Even if the relay accepted the message, we cannot know it here.
+            raise RelayDeliveryUncertain() from None
+
+
+class _RelaySMTP(_RelayDataBoundary, smtplib.SMTP):
+    pass
+
+
+class _RelaySMTP_SSL(_RelayDataBoundary, smtplib.SMTP_SSL):
+    pass
+
+
+def _close_client(client):
     try:
-        refused = client.send_message(build_message(row), from_addr=row.sender, to_addrs=[row.recipient])
+        client.close()
+    except Exception as exc:
+        # Socket teardown must not override the SMTP outcome, including 250.
+        logger.warning("SMTP connection cleanup failed type=%s", type(exc).__name__)
+
+
+def smtp_send(row, settings: Settings | None = None):
+    settings = settings or get_settings()
+    message = build_message(row)
+    if settings.smtp_mode == "local":
+        client = smtplib.SMTP("127.0.0.1", 25, timeout=SMTP_TIMEOUT)
+    else:
+        # Rely on the system's CA trust store and built-in hostname checking.
+        # No credentials are submitted until implicit TLS or STARTTLS succeeds.
+        context = ssl.create_default_context()
+        if settings.smtp_tls == "implicit":
+            client = _RelaySMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=SMTP_TIMEOUT, context=context)
+        elif settings.smtp_tls == "starttls":
+            client = _RelaySMTP(settings.smtp_host, settings.smtp_port, timeout=SMTP_TIMEOUT)
+        else:
+            raise RelayTLSUnavailable()
+        try:
+            if settings.smtp_tls == "starttls":
+                try:
+                    client.starttls(context=context)
+                except smtplib.SMTPNotSupportedError:
+                    raise RelayTLSUnavailable() from None
+                except smtplib.SMTPResponseException as exc:
+                    raise RelayTLSUnavailable(400 <= exc.smtp_code < 500) from None
+            client.login(settings.smtp_username.get_secret_value(), settings.smtp_password.get_secret_value())
+        except Exception:
+            _close_client(client)
+            raise
+    try:
+        refused = client.send_message(message, from_addr=row.sender, to_addrs=[row.recipient])
         if refused:
             raise smtplib.SMTPRecipientsRefused(refused)
     finally:
-        # A failed QUIT after DATA acceptance must never cause a duplicate submission.
-        client.close()
+        # Do not send QUIT: a failure after DATA acceptance cannot undo that submission.
+        _close_client(client)
 
 
 def classify_error(exc):
+    if isinstance(exc, RelayDeliveryUncertain):
+        return False, RELAY_RESULT_UNKNOWN, "relay_unconfirmed"
+    if isinstance(exc, RelayTLSUnavailable):
+        if exc.retryable:
+            return True, "SMTP 中继暂不能建立加密连接，将自动重试", "relay_tls_temporary"
+        return False, "SMTP 中继拒绝加密连接，请检查端口和加密方式", "relay_tls"
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return False, "SMTP 中继证书验证失败，请检查服务器地址或证书", "relay_certificate"
+    if isinstance(exc, ssl.SSLError):
+        return False, "SMTP 中继 TLS 连接失败，请检查端口和加密方式", "relay_tls"
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        if 400 <= exc.smtp_code < 500 and exc.smtp_code != 432:
+            return True, "SMTP 中继暂不能验证身份，将自动重试", "relay_auth_temporary"
+        return False, "SMTP 中继认证失败，请检查账号和应用密码是否正确或已失效", "relay_auth"
+    if isinstance(exc, smtplib.SMTPNotSupportedError):
+        return False, "SMTP 服务不支持配置的功能，请检查中继与账号配置", "smtp_unsupported"
+    if isinstance(exc, smtplib.SMTPSenderRefused) and 500 <= exc.smtp_code < 600:
+        return False, "SMTP 服务拒绝发件地址，请确认地址或域名已获授权", "sender_refused"
     code = None
     if isinstance(exc, smtplib.SMTPRecipientsRefused):
         code = next(iter(exc.recipients.values()))[0]
@@ -109,25 +195,30 @@ def classify_error(exc):
         return False, "邮件服务拒绝接收，请检查地址或联系管理员", "5xx" if 500 <= code < 600 else "protocol"
     if isinstance(exc, socket.gaierror):
         return exc.errno == socket.EAI_AGAIN, "邮件服务域名解析失败", "dns"
-    if isinstance(exc, (TimeoutError, ConnectionError, OSError, smtplib.SMTPServerDisconnected)):
+    if isinstance(exc, smtplib.SMTPException) and not isinstance(exc, smtplib.SMTPServerDisconnected):
+        return False, "SMTP 服务协议或认证方式不兼容，请检查配置", "smtp_protocol"
+    if isinstance(exc, OSError):
         return True, "连接邮件服务失败或超时，将自动重试", "network"
     if isinstance(exc, OutboundError):
         return False, "发件邮箱不存在或不属于系统域名", "validation"
     return False, "发送处理失败，请联系管理员", "internal"
 
 
-def recover_sending(db):
+def recover_sending(db, settings: Settings | None = None):
     # Only called with the exclusive process lock, after any former owner has exited.
+    relay = settings is not None and settings.smtp_mode == "relay"
     for row in db.scalars(select(OutboundEmail).where(OutboundEmail.status == "sending")):
-        row.status = "retrying" if row.attempt_count < row.max_attempts else "failed"
+        # With a direct relay, a previous process may already have received 250
+        # without persisting it. Leave interrupted relay jobs for manual review.
+        row.status = "retrying" if not relay and row.attempt_count < row.max_attempts else "failed"
         row.next_attempt_at = utcnow() if row.status == "retrying" else None
         row.failed_at = utcnow() if row.status == "failed" else None
-        row.last_error = "发送进程中断，投递结果待确认；恢复后可能重复投递"
+        row.last_error = RELAY_RESULT_UNKNOWN if relay else "发送进程中断，投递结果待确认；恢复后可能重复投递"
         logger.warning("Outbound recovered id=%s status=%s attempts=%s", row.id, row.status, row.attempt_count)
     db.commit()
 
 
-def process_one(factory, settings, send=smtp_send, now=None):
+def process_one(factory, settings, send=None, now=None):
     now = now or utcnow()
     with factory() as db:
         eligible = (OutboundEmail.attempt_count < OutboundEmail.max_attempts) & or_(
@@ -150,7 +241,10 @@ def process_one(factory, settings, send=smtp_send, now=None):
             mailbox = sender_mailbox(db, settings, row.sender_mailbox_id)
             if mailbox.email_address != row.sender:
                 raise OutboundError("sender changed")
-            send(row)
+            if send is None:
+                smtp_send(row, settings)
+            else:
+                send(row)
         except Exception as exc:
             retryable, message, category = classify_error(exc)
             row.status = "retrying" if retryable and row.attempt_count < row.max_attempts else "failed"

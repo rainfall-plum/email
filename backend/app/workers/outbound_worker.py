@@ -46,7 +46,7 @@ class OutboundWorker:
                     try:
                         if needs_recovery:
                             with self.factory() as db:
-                                recover_sending(db)
+                                recover_sending(db, self.settings)
                             needs_recovery = False
                         if not process_one(self.factory, self.settings):
                             self.stop_event.wait(2)
