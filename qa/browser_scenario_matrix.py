@@ -164,8 +164,8 @@ def register(page, go, btn, dialog, shot, case, requests, sizes, out):
         for path, api, view, status in targets:
             holding = []
 
-            def hold(rt, target=holding):
-                target.append(rt)
+            def hold(rt):
+                holding.append(rt)
 
             page.route(api, hold)
             try:
