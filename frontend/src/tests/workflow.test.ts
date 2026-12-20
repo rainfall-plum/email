@@ -76,7 +76,7 @@ describe('mail workspace workflow regressions', () => {
     await wrapper.findAll('[role="tab"]').find(el => el.text().includes('管理员账户'))!.trigger('click'); await flushPromises()
     expect(adminApi.profile).toHaveBeenCalledTimes(1)
   })
-  it('separates server failure from no results and keeps the last outbound rows', async () => {
+  it('separates initial server failure from a successful empty result', async () => {
     vi.mocked(outboundApi.list).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({items: [], total: 0})
     wrapper = mount(OutboundRecords, mountOptions); await flushPromises()
     expect(wrapper.text()).toContain('发送记录更新失败'); expect(wrapper.text()).not.toContain('还没有发送记录')

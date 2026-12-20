@@ -14,6 +14,20 @@ beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); sessionStorage.clea
 afterEach(() => { wrapper?.unmount(); document.body.innerHTML = ''; vi.restoreAllMocks() })
 describe('administrator account', () => {
   it('shows only the current administrator on the settings page', async () => { await account(); expect(wrapper.text()).toContain('admin'); expect(wrapper.text()).not.toContain('当前管理员用户名'); expect(wrapper.findAll('input')).toHaveLength(0); await button('修改管理员信息').trigger('click'); await flushPromises(); expect(wrapper.text()).toContain('验证当前密码') })
+  it('locks the verification dialog during the request, reports network failures, then allows a retry', async () => {
+    let reject!: (error: Error) => void
+    vi.mocked(adminApi.verifyPassword).mockImplementationOnce(() => new Promise((_, failed) => { reject = failed }))
+    await account(); await button('修改管理员信息').trigger('click'); await flushPromises()
+    const form = wrapper.find('form')
+    await form.find('input').setValue('fixture-only')
+    await form.trigger('submit'); await form.trigger('submit'); await flushPromises()
+    expect(adminApi.verifyPassword).toHaveBeenCalledTimes(1); expect(button('关闭').attributes('disabled')).toBeDefined()
+    reject(new Error('network')); await flushPromises()
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(wrapper.text()).toContain('未能验证密码'); expect(wrapper.text()).not.toContain('当前密码不正确')
+    await form.find('input').setValue('fixture-only'); await form.trigger('submit'); await flushPromises()
+    expect(adminApi.verifyPassword).toHaveBeenCalledTimes(2)
+  })
   it('keeps password fields out of the initial page', async () => { await account(); expect(wrapper.findAll('input[type="password"]')).toHaveLength(0); expect(wrapper.text()).toContain('修改管理员信息') })
 })
 describe('login form', () => {
