@@ -7,6 +7,9 @@ import pytest
 
 # TestClient lifespan must never submit real mail or launch a production queue worker.
 os.environ["EMAIL_OUTBOUND_WORKER_ENABLED"] = "false"
+# Some tests invoke the send routine directly. Never discover a real relay from
+# the invoking shell or .env; relay tests opt in to their own loopback server.
+os.environ["EMAIL_SMTP_MODE"] = "local"
 # Establish safe defaults before importing app.main or its module-level engine.
 # Individual tests can still override these paths with their own tmp_path.
 _suite_directory = tempfile.TemporaryDirectory(prefix="email-platform-pytest-")
