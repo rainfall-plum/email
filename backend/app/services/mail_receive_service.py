@@ -110,6 +110,15 @@ def store_received_mail(
     db.add(email)
     try:
         db.flush()
+        # Flush has acquired the SQLite write lock. Confirm the initially
+        # matched mailbox still owns this delivery before committing it.
+        created_at = db.scalar(select(Mailbox.created_at).where(
+            Mailbox.id == mailbox.id,
+            Mailbox.email_address == mailbox.email_address,
+            Mailbox.enabled.is_(True),
+        ))
+        if created_at != mailbox.created_at:
+            raise MailboxNotFoundError("收件邮箱不存在或已停用")
         saved_attachments = save_relevant_attachments(db, settings, email, parsed_mail.attachments)
         if saved_attachments:
             db.flush()  # Include the new attachments if this mail itself is outside retention.
@@ -121,6 +130,8 @@ def store_received_mail(
         eml_path.unlink(missing_ok=True)
         for attachment in saved_attachments:
             Path(attachment.file_path).unlink(missing_ok=True)
+        if isinstance(exc, MailboxNotFoundError):
+            raise
         mail_logger.error("Mail database save failed receiver=%s", parsed_mail.receiver, exc_info=True)
         raise MailReceiveError("邮件保存失败") from exc
     for expired_id, paths in expired:

@@ -16,6 +16,8 @@ PUT /api/mailboxes/{id}
 
 DELETE /api/mailboxes/{id}
 
+删除指定邮箱、其邮件和附件记录，不删除发件历史。数据库提交后清理该邮箱的文件；成功删除返回 204。若部分文件因路径不受管理、仍有其他引用或文件系统错误而未清理，响应仍是 204，并附 `X-Mailbox-Cleanup-Warning: incomplete`；服务日志记录需要处理的文件。入信 Worker 和 API 须使用一致的数据目录路径。
+
 ## 标签
 
 GET /api/tags

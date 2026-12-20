@@ -171,10 +171,224 @@ def test_retention_only_reads_overflow_paths_and_unlinks_after_commit(isolated, 
         sql.clear()
         newest = store_received_mail(db, settings, parse_email(raw), raw)
         reads = [s for s in sql if s.startswith("select ")]
-        assert len(reads) == 4  # validate mailbox, read cap, get overflow, get its file paths
+        assert len(reads) == 5  # Includes mailbox ownership recheck under the write lock.
         assert not any("body_text" in s or "body_html" in s for s in reads)
         assert any("from emails" in s and "offset" in s for s in reads)
         assert db.get(Email, first_id) is None
         assert Path(newest.eml_path).is_file()
         assert not first_path.exists() and not old_attachment.exists()
         assert db.scalars(select(Attachment.email_id)).all() == [newest.id]
+
+
+def _mail_fixture(factory, data_dir, mailbox="inbox"):
+    from app.services.mail_receive_service import store_received_mail
+    from app.services.parser_service import parse_email
+    from tests.test_mail_receive import build_attachment_message
+
+    raw = build_attachment_message(f"{mailbox}@example.test")
+    with factory() as db:
+        email = store_received_mail(db, Settings(data_dir=data_dir), parse_email(raw), raw)
+        attachment = db.scalar(select(Attachment).where(Attachment.email_id == email.id))
+        return email.id, attachment.id, Path(email.eml_path), Path(attachment.file_path)
+
+
+def _use_delete_storage(monkeypatch, data_dir):
+    from app.routers import mailboxes
+
+    monkeypatch.setattr(mailboxes, "get_settings", lambda: Settings(data_dir=data_dir))
+
+
+def test_delete_mailbox_removes_only_its_records_and_files(api, isolated, tmp_path, monkeypatch):
+    from app.models.mailbox import mailbox_tags
+
+    client, headers = api
+    factory, _sql = isolated
+    data_dir = tmp_path / "data"
+    _use_delete_storage(monkeypatch, data_dir)
+    email_id, attachment_id, eml, attachment = _mail_fixture(factory, data_dir)
+    unrelated = _mail_fixture(factory, data_dir, "empty")
+    with factory() as db:
+        # Validate this behavior without relying on SQLite FK cascades.
+        assert db.connection().exec_driver_sql("PRAGMA foreign_keys").scalar() == 0
+        tag = Tag(name="both")
+        db.get(Mailbox, 1).tags = [tag]
+        db.get(Mailbox, 2).tags = [tag]
+        db.add(OutboundEmail(sender_mailbox_id=1, sender="inbox@example.test", recipient="other@example.test",
+                             subject="fixture", body_text="send history", status="sent",
+                             idempotency_key=str(uuid4()), message_id="<fixture@example.test>"))
+        # An unrelated legacy orphan is not automatically swept.
+        db.add(Email(id=999, mailbox_id=999, sender="elsewhere@example.test", receiver="old@example.test",
+                     subject="legacy orphan", received_at=datetime(2026, 1, 1)))
+        db.commit()
+    assert client.delete("/api/mailboxes/1").status_code == 401
+    result = client.delete("/api/mailboxes/1", headers=headers)
+    assert result.status_code == 204 and "X-Mailbox-Cleanup-Warning" not in result.headers
+    assert not eml.exists() and not attachment.exists()
+    assert unrelated[2].is_file() and unrelated[3].is_file()
+    assert client.get(f"/api/emails/{email_id}", headers=headers).status_code == 404
+    assert client.get(f"/api/attachments/{attachment_id}/download", headers=headers).status_code == 404
+    assert client.delete("/api/mailboxes/1", headers=headers).status_code == 404
+    with factory() as db:
+        assert db.get(Mailbox, 1) is None and db.get(Mailbox, 2) is not None
+        assert db.get(Email, email_id) is None and db.get(Email, 999) is not None
+        assert db.scalars(select(mailbox_tags.c.mailbox_id)).all() == [2]
+        assert db.get(OutboundEmail, 1).status == "sent"
+
+
+def test_delete_rolls_back_all_records_and_leaves_files_on_commit_failure(api, isolated, tmp_path, monkeypatch):
+    client, headers = api
+    factory, _sql = isolated
+    data_dir = tmp_path / "data"
+    _use_delete_storage(monkeypatch, data_dir)
+    email_id, attachment_id, eml, attachment = _mail_fixture(factory, data_dir)
+
+    @event.listens_for(factory.class_, "before_commit", once=True)
+    def fail(_session):
+        raise RuntimeError("simulated storage error")
+
+    result = client.delete("/api/mailboxes/1", headers=headers)
+    assert result.status_code == 400
+    assert "simulated" not in result.text
+    assert eml.is_file() and attachment.is_file()
+    with factory() as db:
+        assert db.get(Mailbox, 1) is not None
+        assert db.get(Email, email_id) is not None
+        assert db.get(Attachment, attachment_id) is not None
+
+
+@pytest.mark.parametrize("storage_state", ["missing", "unwritable", "outside-data-dir", "linked-dir"])
+def test_delete_reports_partial_file_cleanup_without_unlinking_unowned_files(
+    api, isolated, tmp_path, monkeypatch, storage_state,
+):
+    client, headers = api
+    factory, _sql = isolated
+    data_dir = tmp_path / "data"
+    _use_delete_storage(monkeypatch, data_dir)
+    email_id, attachment_id, eml, attachment = _mail_fixture(factory, data_dir)
+    if storage_state == "missing":
+        eml.unlink()
+    elif storage_state == "unwritable":
+        original = Path.unlink
+
+        def denied(path, *args, **kwargs):
+            if path == eml:
+                raise PermissionError("simulated read-only directory")
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", denied)
+    elif storage_state == "outside-data-dir":
+        outside = tmp_path / "backups" / eml.name
+        outside.parent.mkdir()
+        eml.replace(outside)
+        with factory() as db:
+            db.get(Email, email_id).eml_path = str(outside)
+            db.commit()
+        eml = outside
+    else:
+        outside_dir = tmp_path / "external-storage"
+        eml.parent.rename(outside_dir)
+        try:
+            eml.parent.symlink_to(outside_dir, target_is_directory=True)
+        except (NotImplementedError, OSError):
+            pytest.skip("Directory symlinks are unavailable on this runner")
+
+    result = client.delete("/api/mailboxes/1", headers=headers)
+    assert result.status_code == 204
+    if storage_state == "missing":
+        assert "X-Mailbox-Cleanup-Warning" not in result.headers
+    else:
+        assert result.headers["X-Mailbox-Cleanup-Warning"] == "incomplete"
+        assert eml.is_file()  # Never unlink through an unsafe path or disguise an error as success.
+    assert not attachment.exists()
+    with factory() as db:
+        assert db.get(Mailbox, 1) is None
+        assert db.get(Email, email_id) is None
+        assert db.get(Attachment, attachment_id) is None
+
+
+@pytest.mark.parametrize("receive_commits_first", [False, True])
+def test_delete_serializes_with_incoming_mail(api, isolated, tmp_path, monkeypatch, receive_commits_first):
+    from app.services import mail_receive_service
+    from app.services.parser_service import parse_email
+    from tests.test_mail_receive import build_attachment_message
+
+    client, headers = api
+    factory, _sql = isolated
+    data_dir = tmp_path / "data"
+    _use_delete_storage(monkeypatch, data_dir)
+    receiving, deleting, release = Event(), Event(), Event()
+    raw = build_attachment_message("inbox@example.test")
+    original_save = mail_receive_service._save_eml
+
+    def hold_before_inserting(*args):
+        path = original_save(*args)
+        receiving.set()
+        assert release.wait(5)
+        return path
+
+    def receive():
+        with factory() as db:
+            if receive_commits_first:
+                @event.listens_for(db, "before_commit", once=True)
+                def hold_before_commit(_):
+                    receiving.set()
+                    assert release.wait(5)
+            return mail_receive_service.store_received_mail(
+                db, Settings(data_dir=data_dir), parse_email(raw), raw
+            )
+
+    def observe_delete(_conn, _cursor, statement, *_):
+        if statement.lower().startswith("update mailboxes set"):
+            deleting.set()
+
+    if not receive_commits_first:
+        monkeypatch.setattr(mail_receive_service, "_save_eml", hold_before_inserting)
+
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", observe_delete)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            delivery = pool.submit(receive)
+            try:
+                assert receiving.wait(4)
+                removal = pool.submit(client.delete, "/api/mailboxes/1", headers=headers)
+                assert deleting.wait(4)
+                if not receive_commits_first:
+                    assert removal.result(timeout=4).status_code == 204
+            finally:
+                release.set()
+            assert removal.result(timeout=4).status_code == 204
+            if receive_commits_first:
+                assert delivery.result(timeout=4).id
+            else:
+                with pytest.raises(mail_receive_service.MailboxNotFoundError):
+                    delivery.result(timeout=4)
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_delete)
+    assert not list((data_dir / "eml").glob("*.eml"))
+    assert not list((data_dir / "attachments").glob("*/*"))
+    with factory() as db:
+        assert db.scalars(select(Email.id)).all() == []
+        assert db.scalars(select(Attachment.id)).all() == []
+
+
+def test_delete_preserves_files_still_referenced_by_another_mailbox(api, isolated, tmp_path, monkeypatch):
+    client, headers = api
+    factory, _sql = isolated
+    data_dir = tmp_path / "data"
+    _use_delete_storage(monkeypatch, data_dir)
+    _, _, eml, attachment = _mail_fixture(factory, data_dir)
+    with factory() as db:
+        db.add(Email(
+            mailbox_id=2, sender="source@example.test", receiver="empty@example.test",
+            received_at=datetime(2026, 1, 1), eml_path=str(eml),
+            attachments=[Attachment(original_name="legacy.txt", stored_name=attachment.name,
+                                    file_path=str(attachment), file_size=12)],
+        ))
+        db.commit()
+    result = client.delete("/api/mailboxes/1", headers=headers)
+    assert result.status_code == 204 and result.headers["X-Mailbox-Cleanup-Warning"] == "incomplete"
+    assert eml.is_file() and attachment.is_file()
+    with factory() as db:
+        assert db.scalars(select(Email.mailbox_id)).all() == [2]
+        assert db.scalars(select(Attachment.file_path)).all() == [str(attachment)]

@@ -1,12 +1,14 @@
 import re
+from pathlib import Path
 
-from sqlalchemy import case, desc, func, nullslast, select
+from sqlalchemy import case, delete, desc, func, nullslast, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.config.logging import get_logger
 from app.config.settings import Settings
-from app.models import Email, ImportUsername, Mailbox, MailGenerationRecord, Tag
+from app.models import Attachment, Email, ImportUsername, Mailbox, MailGenerationRecord, Tag
+from app.models.mailbox import mailbox_tags
 from app.utils.name_library import NAME_LIBRARY_LOCK, NameLibrary, NameLibraryError
 
 mailbox_logger = get_logger("mailbox")
@@ -169,16 +171,90 @@ def update_mailbox(db: Session, mailbox: Mailbox, values: dict) -> Mailbox:
     return mailbox
 
 
-def delete_mailbox(db: Session, mailbox: Mailbox) -> None:
-    email_address = mailbox.email_address
-    db.delete(mailbox)
+_EML_NAME = re.compile(r"[0-9a-f]{32}\.eml")
+_ATTACHMENT_NAME = re.compile(r"[0-9a-f]{32}_[A-Za-z0-9._-]{1,255}")
+
+
+def _unlink_mail_file(path: Path, data_dir: Path, relative_path: Path, mailbox_id: int) -> bool:
+    """Only unlink an exact generated filename under this installation's real mail folders."""
     try:
+        root = data_dir.absolute()
+        expected = root / relative_path
+        # Do not walk a symlink masquerading as an application-owned subdirectory.
+        if (path.absolute() != expected
+                or expected.parent.resolve() != root.resolve() / relative_path.parent
+                or path.is_symlink()):
+            mailbox_logger.warning("Skipped unexpected mail file on mailbox delete mailbox_id=%s path=%s",
+                                   mailbox_id, path)
+            return False
+        path.unlink(missing_ok=True)
+    except (OSError, ValueError, RuntimeError):
+        mailbox_logger.warning("Cannot unlink mail file on mailbox delete mailbox_id=%s path=%s",
+                               mailbox_id, path, exc_info=True)
+        return False
+    return True
+
+
+def _remaining_references(db: Session, column, paths: set[str]) -> set[str]:
+    # Check only the candidate filenames. A bounded IN clause also works on
+    # older SQLite builds if a legacy mailbox exceeds current retention limits.
+    values = list(paths)
+    return {
+        path
+        for start in range(0, len(values), 500)
+        for path in db.scalars(select(column).where(column.in_(values[start:start + 500])))
+    }
+
+
+def delete_mailbox(db: Session, mailbox_id: int, data_dir: Path) -> bool:
+    """Delete records atomically, then unlink only files that belonged to this mailbox."""
+    try:
+        # Acquire the SQLite write lock BEFORE selecting affected records. A
+        # concurrent receive either commits first or checks ownership after this
+        # deletion commits. This no-op update does not alter the mailbox.
+        result = db.execute(update(Mailbox).where(Mailbox.id == mailbox_id)
+                            .values(updated_at=Mailbox.updated_at))
+        if result.rowcount != 1:
+            raise MailboxServiceError("邮箱不存在")
+        ids = select(Email.id).where(Email.mailbox_id == mailbox_id)
+        eml_paths = db.scalars(
+            select(Email.eml_path).where(Email.mailbox_id == mailbox_id, Email.eml_path.is_not(None))
+        ).all()
+        attachments = db.execute(select(Attachment.email_id, Attachment.stored_name, Attachment.file_path)
+                                 .where(Attachment.email_id.in_(ids))).all()
+        db.execute(delete(Attachment).where(Attachment.email_id.in_(ids)))
+        db.execute(delete(Email).where(Email.mailbox_id == mailbox_id))
+        db.execute(delete(mailbox_tags).where(mailbox_tags.c.mailbox_id == mailbox_id))
+        db.execute(delete(Mailbox).where(Mailbox.id == mailbox_id))
+        shared_eml = _remaining_references(db, Email.eml_path, set(eml_paths))
+        shared_attachments = _remaining_references(db, Attachment.file_path, {a.file_path for a in attachments})
         db.commit()
+    except MailboxServiceError:
+        db.rollback()
+        raise
     except Exception as exc:
         db.rollback()
-        mailbox_logger.error("Mailbox delete failed email=%s", email_address, exc_info=True)
+        mailbox_logger.error("Mailbox delete failed id=%s", mailbox_id, exc_info=True)
         raise MailboxServiceError("邮箱删除失败") from exc
-    mailbox_logger.info("Mailbox deleted email=%s", email_address)
+
+    incomplete = False
+    for raw_path in eml_paths:
+        path = Path(raw_path)
+        if raw_path in shared_eml or not _EML_NAME.fullmatch(path.name):
+            mailbox_logger.warning("Skipped shared or nonstandard EML path on mailbox delete mailbox_id=%s path=%s",
+                                   mailbox_id, path)
+            incomplete = True
+        elif not _unlink_mail_file(path, data_dir, Path("eml", path.name), mailbox_id):
+            incomplete = True
+    for email_id, stored_name, raw_path in attachments:
+        if raw_path in shared_attachments or not _ATTACHMENT_NAME.fullmatch(stored_name):
+            mailbox_logger.warning("Skipped shared or nonstandard attachment on mailbox delete mailbox_id=%s email_id=%s",
+                                   mailbox_id, email_id)
+            incomplete = True
+        elif not _unlink_mail_file(Path(raw_path), data_dir, Path("attachments", str(email_id), stored_name), mailbox_id):
+            incomplete = True
+    mailbox_logger.info("Mailbox deleted id=%s file_cleanup_complete=%s", mailbox_id, not incomplete)
+    return not incomplete
 
 
 def generate_mailboxes(db: Session, settings: Settings, count: int, tag_ids: list[int]) -> list[Mailbox]:

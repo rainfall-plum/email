@@ -1,6 +1,6 @@
 import math
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.config.logging import get_logger
@@ -176,10 +176,12 @@ def put_mailbox(
 @router.delete("/{mailbox_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_mailbox(
     mailbox_id: int,
+    response: Response,
     _: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> None:
     try:
-        delete_mailbox(db, get_mailbox(db, mailbox_id))
+        if not delete_mailbox(db, mailbox_id, get_settings().data_dir):
+            response.headers["X-Mailbox-Cleanup-Warning"] = "incomplete"
     except MailboxServiceError as exc:
         raise HTTPException(status_code=404 if "不存在" in str(exc) else 400, detail=str(exc)) from None
