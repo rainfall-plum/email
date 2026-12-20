@@ -50,7 +50,7 @@ describe('mail workspace workflow regressions', () => {
   it.each([true, false])('returns to the list after confirmed deletion (cleanup incomplete: %s)', async (cleanupIncomplete) => {
     vi.mocked(mailboxApi.emails).mockResolvedValue([])
     vi.mocked(mailboxApi.remove).mockResolvedValue({ cleanupIncomplete })
-    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue({ action: 'confirm', value: '' })
+    vi.spyOn(ElMessageBox, 'confirm').mockImplementation(() => Promise.resolve('confirm') as ReturnType<typeof ElMessageBox.confirm>)
     const warning = vi.spyOn(ElMessage, 'warning').mockReturnValue({ close: vi.fn() })
     const success = vi.spyOn(ElMessage, 'success').mockReturnValue({ close: vi.fn() })
     const error = vi.spyOn(ElMessage, 'error').mockReturnValue({ close: vi.fn() })
