@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { reactive } from 'vue'
-import ElementPlus, { ElSelect, ElPagination } from 'element-plus'
+import ElementPlus, { ElSelect, ElPagination, ElDropdown, ElMessage, ElMessageBox } from 'element-plus'
 import MailboxDetail from '../views/MailboxDetail.vue'
 import Mailboxes from '../views/Mailboxes.vue'
 import OutboundRecords from '../views/OutboundRecords.vue'
@@ -14,7 +14,7 @@ const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }))
 const state = reactive({ path: '/mailboxes/1', params: { id: '1' }, query: {} })
 vi.mock('vue-router', () => ({ useRouter: () => router, useRoute: () => state }))
 vi.mock('../api', () => ({
-  adminApi: { profile: vi.fn() }, mailboxApi: { list: vi.fn(), get: vi.fn(), emails: vi.fn() }, settingsApi: { list: vi.fn() },
+  adminApi: { profile: vi.fn() }, mailboxApi: { list: vi.fn(), get: vi.fn(), emails: vi.fn(), remove: vi.fn() }, settingsApi: { list: vi.fn() },
   outboundApi: { list: vi.fn() }, tagApi: { list: vi.fn() },
   isRequestCanceled: () => false, getApiErrorMessage: (_: unknown, fallback: string) => fallback,
 }))
@@ -29,7 +29,7 @@ beforeEach(() => {
   vi.mocked(settingsApi.list).mockResolvedValue([{ key: 'maildomain', label: '域名', value: 'fixture.test', editable: true, requires_restart: false }])
   vi.mocked(adminApi.profile).mockResolvedValue({ id: 1, username: 'fixture' })
 })
-afterEach(() => { wrapper?.unmount(); vi.useRealTimers(); vi.unstubAllGlobals(); document.body.innerHTML = '' })
+afterEach(() => { wrapper?.unmount(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.innerHTML = '' })
 const mountOptions = { global: { plugins: [ElementPlus] } }
 describe('mail workspace workflow regressions', () => {
   it('does not read message bodies or look up editable tags on inbox entry; ignores an old poll after route reuse', async () => {
@@ -46,6 +46,26 @@ describe('mail workspace workflow regressions', () => {
     finish([mail(999)]); await flushPromises()
     expect(wrapper.text()).not.toContain('消息 999')
     expect(wrapper.text()).toContain('box2@local.test')
+  })
+  it.each([true, false])('returns to the list after confirmed deletion (cleanup incomplete: %s)', async (cleanupIncomplete) => {
+    vi.mocked(mailboxApi.emails).mockResolvedValue([])
+    vi.mocked(mailboxApi.remove).mockResolvedValue({ cleanupIncomplete })
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue({ action: 'confirm', value: '' })
+    const warning = vi.spyOn(ElMessage, 'warning').mockReturnValue({ close: vi.fn() })
+    const success = vi.spyOn(ElMessage, 'success').mockReturnValue({ close: vi.fn() })
+    const error = vi.spyOn(ElMessage, 'error').mockReturnValue({ close: vi.fn() })
+    wrapper = mount(MailboxDetail, mountOptions); await flushPromises()
+    wrapper.findComponent(ElDropdown).vm.$emit('command', 'delete'); await flushPromises()
+    expect(mailboxApi.remove).toHaveBeenCalledOnce()
+    expect(router.replace).toHaveBeenCalledWith('/mailboxes')
+    expect(error).not.toHaveBeenCalled()
+    if (cleanupIncomplete) {
+      expect(warning).toHaveBeenCalledWith({ message: expect.stringContaining('邮箱已删除，但部分附件文件未清理。请按邮箱编号 1 检查服务日志'), duration: 0, showClose: true })
+      expect(success).not.toHaveBeenCalled()
+    } else {
+      expect(success).toHaveBeenCalledWith('邮箱已删除')
+      expect(warning).not.toHaveBeenCalled()
+    }
   })
   it('does not interrupt a slow outbound poll with another timer', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout','clearTimeout'] })

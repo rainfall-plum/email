@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { establishSession, TOKEN_KEY } from '../utils/session'
-const handlers = vi.hoisted(() => ({ response: undefined as ((error: unknown) => Promise<never>) | undefined, request: undefined as ((config: { headers: Record<string, string> }) => unknown) | undefined, post: vi.fn(), patch: vi.fn(), get: vi.fn() }))
-vi.mock('axios', () => ({ default: { create: () => ({ interceptors: { request: { use: (fn: typeof handlers.request) => { handlers.request = fn } }, response: { use: (_: unknown, fn: typeof handlers.response) => { handlers.response = fn } } }, post: handlers.post, patch: handlers.patch, get: handlers.get }) } }))
+const handlers = vi.hoisted(() => ({ response: undefined as ((error: unknown) => Promise<never>) | undefined, request: undefined as ((config: { headers: Record<string, string> }) => unknown) | undefined, post: vi.fn(), patch: vi.fn(), get: vi.fn(), remove: vi.fn() }))
+vi.mock('axios', () => ({ default: { create: () => ({ interceptors: { request: { use: (fn: typeof handlers.request) => { handlers.request = fn } }, response: { use: (_: unknown, fn: typeof handlers.response) => { handlers.response = fn } } }, post: handlers.post, patch: handlers.patch, get: handlers.get, delete: handlers.remove }) } }))
 import { adminApi, authApi, getApiErrorMessage, mailboxApi } from '../api'
 beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); sessionStorage.clear(); establishSession('synthetic') })
 describe('API authentication and payloads', () => {
@@ -21,6 +21,11 @@ describe('API authentication and payloads', () => {
     await mailboxApi.list({ page: 1, page_size: 20, search: '  Second User  ' })
     const [path] = handlers.get.mock.calls[0]
     expect(new URL(`http://local${path}`).searchParams.get('search')).toBe('Second User')
+  })
+  it.each([{ headers: {}, expected: false }, { headers: { 'x-mailbox-cleanup-warning': 'incomplete' }, expected: true }])('reads the cleanup outcome from a successful 204', async ({ headers, expected }) => {
+    handlers.remove.mockResolvedValue({ status: 204, headers })
+    await expect(mailboxApi.remove(42)).resolves.toEqual({ cleanupIncomplete: expected })
+    expect(handlers.remove).toHaveBeenCalledWith('/mailboxes/42')
   })
   it('uses the dedicated account endpoints and never persists passwords', async () => {
     handlers.get.mockResolvedValue({ data: { id: 1, username: 'admin' } }); handlers.patch.mockResolvedValue({ data: { code: 'ADMIN_CREDENTIALS_CHANGED' } })

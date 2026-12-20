@@ -106,10 +106,17 @@ async function removeMailbox() {
   if (!info || deleting.value) return
   deleting.value = true
   try {
-    try { await ElMessageBox.confirm(`删除“${info.email_address}”也会永久删除其中的邮件和附件。`, '删除邮箱', { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning' }) } catch { return }
+    try { await ElMessageBox.confirm(`删除“${info.email_address}”将移除邮件和附件记录，无法恢复。`, '删除邮箱', { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning' }) } catch { return }
     if (current !== epoch) return
-    await mailboxApi.remove(info.id)
-    if (current === epoch) { ElMessage.success('邮箱已删除'); void router.replace('/mailboxes') }
+    const { cleanupIncomplete } = await mailboxApi.remove(info.id)
+    if (cleanupIncomplete) {
+      ElMessage.warning({
+        message: `邮箱已删除，但部分附件文件未清理。请按邮箱编号 ${info.id} 检查服务日志或联系运维，无需重试删除。`,
+        duration: 0,
+        showClose: true,
+      })
+    } else if (current === epoch) ElMessage.success('邮箱已删除')
+    if (current === epoch) void router.replace('/mailboxes')
   } catch (cause) { if (!isAuthFailure(cause)) ElMessage.error(getApiErrorMessage(cause, '邮箱未删除，请重试。')) }
   finally { if (current === epoch) deleting.value = false }
 }

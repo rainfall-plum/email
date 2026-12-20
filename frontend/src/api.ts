@@ -118,7 +118,10 @@ export const mailboxApi = {
     return (await api.post<{ mailboxes: Mailbox[] }>('/mailboxes/batch', { count, tag_ids })).data
   },
   async update(id: number, payload: Partial<Mailbox>) { return (await api.put<Mailbox>(`/mailboxes/${id}`, payload)).data },
-  async remove(id: number) { await api.delete(`/mailboxes/${id}`) },
+  async remove(id: number) {
+    const response = await api.delete(`/mailboxes/${id}`)
+    return { cleanupIncomplete: response.headers['x-mailbox-cleanup-warning'] === 'incomplete' }
+  },
   async emails(id: number, signal?: AbortSignal) { return (await api.get<EmailSummary[]>(`/mailboxes/${id}/email-summaries`, signal ? { signal } : undefined)).data },
 }
 
