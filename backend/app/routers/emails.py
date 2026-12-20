@@ -9,10 +9,31 @@ from app.config.logging import get_logger
 from app.database.session import get_db
 from app.models import AdminUser, Attachment, Email, Mailbox
 from app.routers.auth import get_current_admin
-from app.schemas.email import EmailResponse
+from app.schemas.email import EmailResponse, EmailSummaryResponse
 
 router = APIRouter(prefix="/api", tags=["emails"])
 email_logger = get_logger("email_api")
+
+
+@router.get("/mailboxes/{mailbox_id}/email-summaries", response_model=list[EmailSummaryResponse])
+def list_email_summaries(
+    mailbox_id: int,
+    _: AdminUser = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    # One snapshot distinguishes a missing mailbox from an empty one, without
+    # rereading message bodies or looking up attachments on each UI refresh.
+    rows = db.execute(
+        select(Email.id, Email.mailbox_id, Email.sender, Email.subject,
+               Email.verification_code, Email.is_read, Email.received_at)
+        .select_from(Mailbox)
+        .outerjoin(Email, Email.mailbox_id == Mailbox.id)
+        .where(Mailbox.id == mailbox_id)
+        .order_by(Email.received_at.desc(), Email.id.desc())
+    ).mappings().all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="邮箱不存在")
+    return rows if rows[0]["id"] is not None else []
 
 
 @router.get("/mailboxes/{mailbox_id}/emails", response_model=list[EmailResponse])

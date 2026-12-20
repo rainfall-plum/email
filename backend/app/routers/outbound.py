@@ -11,7 +11,7 @@ from app.config.settings import get_settings
 from app.database.session import get_db
 from app.models import Mailbox, OutboundEmail
 from app.routers.auth import get_current_admin
-from app.schemas.outbound import OutboundCreate, OutboundDetail, OutboundPage, OutboundStatus
+from app.schemas.outbound import OutboundCreate, OutboundDetail, OutboundPage, OutboundStatus, OutboundSummary
 from app.services.outbound_service import OutboundError, create_outbound, retry_outbound
 
 router = APIRouter(prefix="/api/outbound-emails", tags=["outbound"], dependencies=[Depends(get_current_admin)])
@@ -44,10 +44,12 @@ def find(db, task_id):
 @router.get("/options")
 @safe_errors
 def options(db: Session = Depends(get_db)):
-    rows = db.scalars(select(Mailbox).order_by(Mailbox.email_address))
     domain = get_settings().allowed_domain
-    return [{"id": row.id, "email_address": row.email_address} for row in rows
-            if row.email_address == f"{row.local_part}@{domain}"]
+    return db.execute(
+        select(Mailbox.id, Mailbox.email_address)
+        .where(Mailbox.email_address == Mailbox.local_part + f"@{domain}")
+        .order_by(Mailbox.email_address)
+    ).mappings().all()
 
 
 @router.post("", response_model=OutboundDetail, status_code=201)
@@ -61,12 +63,12 @@ def create(payload: OutboundCreate, db: Session = Depends(get_db)):
 def listing(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
             status: OutboundStatus | None = None, sort: Literal["created_desc", "created_asc"] = "created_desc",
             db: Session = Depends(get_db)):
-    query = select(OutboundEmail)
-    if status:
-        query = query.where(OutboundEmail.status == status)
-    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    filters = (OutboundEmail.status == status,) if status else ()
+    total = db.scalar(select(func.count()).select_from(OutboundEmail).where(*filters)) or 0
+    # Read exactly the public summary columns, never the (up to 100k) body.
+    query = select(*(getattr(OutboundEmail, key) for key in OutboundSummary.model_fields)).where(*filters)
     query = query.order_by(OutboundEmail.id.desc() if sort == "created_desc" else OutboundEmail.id.asc())
-    return OutboundPage(items=list(db.scalars(query.offset((page - 1) * page_size).limit(page_size))),
+    return OutboundPage(items=db.execute(query.offset((page - 1) * page_size).limit(page_size)).mappings().all(),
                         total=total, page=page, page_size=page_size, pages=ceil(total / page_size))
 
 

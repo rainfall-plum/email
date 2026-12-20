@@ -1,11 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config.logging import get_logger
 from app.database.session import get_db
-from app.models import AdminUser, Tag
+from app.models import AdminUser, Mailbox, Tag
+from app.models.mailbox import mailbox_tags
 from app.routers.auth import get_current_admin
 from app.schemas.mailbox import TagCreateRequest, TagResponse, TagUpdateRequest
 
@@ -15,10 +16,19 @@ tag_logger = get_logger("tags")
 
 @router.get("", response_model=list[TagResponse])
 def get_tags(_: AdminUser = Depends(get_current_admin), db: Session = Depends(get_db)):
-    tags = list(db.scalars(select(Tag).order_by(Tag.name)))
-    for tag in tags:
-        tag.mailbox_count = len(tag.mailboxes)  # type: ignore[attr-defined]
-    return tags
+    # Aggregate memberships once. Count existing mailboxes, just as the
+    # relationship did, and keep unused tags in the response with a zero count.
+    counts = (
+        select(mailbox_tags.c.tag_id, func.count().label("mailbox_count"))
+        .join(Mailbox, Mailbox.id == mailbox_tags.c.mailbox_id)
+        .group_by(mailbox_tags.c.tag_id)
+        .subquery()
+    )
+    return db.execute(
+        select(Tag.id, Tag.name, func.coalesce(counts.c.mailbox_count, 0).label("mailbox_count"))
+        .outerjoin(counts, counts.c.tag_id == Tag.id)
+        .order_by(Tag.name)
+    ).mappings().all()
 
 
 @router.post("", response_model=TagResponse, status_code=status.HTTP_201_CREATED)

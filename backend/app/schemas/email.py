@@ -28,3 +28,15 @@ class EmailResponse(BaseModel):
     message_date: datetime | None
     received_at: datetime
     attachments: list[AttachmentResponse] = Field(default_factory=list)
+
+
+class EmailSummaryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    mailbox_id: int
+    sender: str
+    subject: str | None
+    verification_code: str | None
+    is_read: bool
+    received_at: datetime

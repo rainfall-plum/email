@@ -3,11 +3,11 @@ import uuid
 from pathlib import Path
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only, selectinload
 
 from app.config.logging import get_logger
 from app.config.settings import Settings
-from app.models import Email, Mailbox
+from app.models import Attachment, Email, Mailbox
 from app.services.code_service import extract_verification_code
 from app.services.attachment_service import save_relevant_attachments
 from app.services.parser_service import ParsedMail
@@ -48,29 +48,34 @@ def _find_mailbox(db: Session, receiver: str) -> Mailbox | None:
     )
 
 
-def _remove_stored_files(email: Email) -> None:
-    if email.eml_path:
-        Path(email.eml_path).unlink(missing_ok=True)
-    for attachment in email.attachments:
-        Path(attachment.file_path).unlink(missing_ok=True)
-
-
-def _cleanup_mailbox(db: Session, mailbox: Mailbox, settings: Settings, max_emails: int) -> None:
-    emails = list(
-        db.scalars(
-            select(Email)
-            .where(Email.mailbox_id == mailbox.id)
-            .order_by(Email.received_at.desc(), Email.id.desc())
-        )
+def _prune_overflow(db: Session, mailbox: Mailbox, keep: int) -> list[tuple[int, list[Path]]]:
+    # Skip retained messages in the existing mailbox/date index. Only project
+    # deletion metadata for overflow rows; never materialize the retained bodies.
+    victims = db.scalars(
+        select(Email)
+        .where(Email.mailbox_id == mailbox.id)
+        .order_by(Email.received_at.desc(), Email.id.desc())
+        .offset(keep)
+        .options(load_only(Email.id, Email.eml_path),
+                 selectinload(Email.attachments).load_only(Attachment.id, Attachment.file_path))
     )
-    for old_email in emails[max_emails:]:
-        _remove_stored_files(old_email)
+    expired = []
+    for old_email in victims:
+        paths = [Path(old_email.eml_path)] if old_email.eml_path else []
+        paths.extend(Path(attachment.file_path) for attachment in old_email.attachments)
+        expired.append((old_email.id, paths))
         db.delete(old_email)
-        mail_logger.info(
-            "Delete old mail mailbox=%s email_id=%s reason=mailbox_limit",
-            mailbox.email_address,
-            old_email.id,
-        )
+    return expired
+
+
+def _unlink_pruned_files(paths: list[Path]) -> None:
+    # A failed DB commit must never remove files for still-retained rows.
+    # Conversely an unlink failure AFTER commit cannot be fixed by redelivering.
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            mail_logger.error("Cannot unlink expired mail file path=%s", path, exc_info=True)
 
 
 def store_received_mail(
@@ -104,9 +109,11 @@ def store_received_mail(
     try:
         db.flush()
         saved_attachments = save_relevant_attachments(db, settings, email, parsed_mail.attachments)
-        _cleanup_mailbox(db, mailbox, settings, get_effective_max_emails(db, settings))
+        if saved_attachments:
+            db.flush()  # Include the new attachments if this mail itself is outside retention.
+        expired = _prune_overflow(db, mailbox, get_effective_max_emails(db, settings))
+        email_id = email.id
         db.commit()
-        db.refresh(email)
     except Exception as exc:
         db.rollback()
         eml_path.unlink(missing_ok=True)
@@ -114,10 +121,14 @@ def store_received_mail(
             Path(attachment.file_path).unlink(missing_ok=True)
         mail_logger.error("Mail database save failed receiver=%s", parsed_mail.receiver, exc_info=True)
         raise MailReceiveError("邮件保存失败") from exc
+    for expired_id, paths in expired:
+        _unlink_pruned_files(paths)
+        mail_logger.info("Delete old mail mailbox=%s email_id=%s reason=mailbox_limit",
+                         parsed_mail.receiver, expired_id)
     mail_logger.info(
         "Receive mail from=%s to=%s email_id=%s",
-        email.sender,
-        email.receiver,
-        email.id,
+        parsed_mail.sender,
+        parsed_mail.receiver,
+        email_id,
     )
     return email
