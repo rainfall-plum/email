@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElAlert, ElMessage, ElTable, ElTableColumn } from 'element-plus'
+// Keep these styles on the import chunk. Table also uses the base,
+// scrollbar, tooltip and checkbox styles.
+import 'element-plus/theme-chalk/base.css'
+import 'element-plus/theme-chalk/el-scrollbar.css'
+import 'element-plus/theme-chalk/el-tooltip.css'
+import 'element-plus/theme-chalk/el-checkbox.css'
+import 'element-plus/theme-chalk/el-alert.css'
+import 'element-plus/theme-chalk/el-table.css'
 import { getApiErrorMessage, mailboxApi, type ImportResult } from '../api'
 import { IMPORT_EXAMPLE, parseImport, validateImportFile } from '../utils/importUsernames'
 import { isAuthFailure } from '../utils/session'

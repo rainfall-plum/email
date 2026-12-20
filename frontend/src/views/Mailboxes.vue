@@ -1,24 +1,27 @@
 <script setup lang="ts">
 import { isAuthFailure } from '../utils/session'
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch, type Component } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 
 import { getApiErrorMessage, isRequestCanceled, mailboxApi, tagApi } from '../api'
 import type { Mailbox, Tag } from '../types'
 import { formatDate } from '../utils/email'
-import UsernameImport from '../components/UsernameImport.vue'
 
 import LoadNotice from '../components/LoadNotice.vue'
 const router = useRouter()
 const route = useRoute()
-const importDialog = ref<InstanceType<typeof UsernameImport>>()
+const ImportDialog = shallowRef<Component>()
+const importDialog = ref<{ open: () => void }>()
+const importLoading = ref(false)
+let active = true
 const errorText = ref('')
 const tagsError = ref(false)
 const filterOpen = ref(false)
 const listReady = ref(false)
 const mailboxes = ref<Mailbox[]>([])
 const tags = ref<Tag[]>([])
+const tagNames = computed(() => new Map(tags.value.map(tag => [tag.id, tag.name])))
 const loading = ref(false)
 const createLoading = ref(false)
 const batchLoading = ref(false)
@@ -66,7 +69,24 @@ async function loadTags() {
 }
 function resetPageAndLoad() { clearTimeout(searchTimer); if (page.value !== 1) page.value = 1; else void load() }
 function toggleTag(ids: number[], id: number, refresh = true) { const index = ids.indexOf(id); if (index >= 0) ids.splice(index, 1); else ids.push(id); if (refresh) resetPageAndLoad() }
-function tagName(id: number) { return tags.value.find((tag) => tag.id === id)?.name || `#${id}` }
+function tagName(id: number) { return tagNames.value.get(id) || `#${id}` }
+async function more(action: string) {
+  if (action === 'batch') { batchVisible.value = true; return }
+  if (action !== 'import' || importLoading.value) return
+  if (ImportDialog.value) { importDialog.value?.open(); return }
+  importLoading.value = true
+  try {
+    const component = (await import('../components/UsernameImport.vue')).default
+    if (!active) return
+    ImportDialog.value = component
+    await nextTick()
+    if (active) importDialog.value?.open()
+  } catch {
+    if (active) ElMessage.error('用户名导入工具加载失败，请刷新页面后重试。')
+  } finally {
+    if (active) importLoading.value = false
+  }
+}
 function openMailbox(value: Mailbox | number) { router.push(`/mailboxes/${typeof value === 'number' ? value : value.id}`) }
 async function copyAddress(address: string) {
   try { await navigator.clipboard.writeText(address); ElMessage.success('邮箱地址已复制') }
@@ -109,20 +129,20 @@ watch(() => filters.search, () => {
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = setTimeout(resetPageAndLoad, 280)
 })
-onBeforeUnmount(() => { if (searchTimer) clearTimeout(searchTimer); loadSequence++; listController?.abort() })
+onBeforeUnmount(() => { active = false; if (searchTimer) clearTimeout(searchTimer); loadSequence++; listController?.abort() })
 </script>
 
 <template>
   <div class="page-heading">
     <h1>邮箱管理</h1>
     <div class="page-actions"><el-button type="primary" @click="createVisible = true">创建邮箱</el-button>
-      <el-dropdown trigger="click" @command="(action: string) => action === 'batch' ? batchVisible = true : importDialog?.open()">
-        <el-button aria-label="更多邮箱操作">更多操作</el-button>
+      <el-dropdown trigger="click" @command="more">
+        <el-button aria-label="更多邮箱操作" :loading="importLoading">更多操作</el-button>
         <template #dropdown><el-dropdown-menu><el-dropdown-item command="batch">批量生成</el-dropdown-item><el-dropdown-item command="import">上传用户名 JSON</el-dropdown-item></el-dropdown-menu></template>
       </el-dropdown>
     </div>
   </div>
-  <UsernameImport ref="importDialog" external-trigger />
+  <component :is="ImportDialog" v-if="ImportDialog" ref="importDialog" external-trigger />
   <div class="list-toolbar">
     <el-input v-model="filters.search" clearable placeholder="搜索邮箱地址或名称" aria-label="查找邮箱" class="search-field" />
     <el-select v-model="filters.sort_by" aria-label="排序" class="sort-field" @change="resetPageAndLoad"><el-option label="创建时间：最新" value="created_desc" /><el-option label="创建时间：最旧" value="created_asc" /><el-option label="最新邮件：最新" value="latest_email_desc" /><el-option label="最早邮件：最早" value="oldest_email_asc" /><el-option label="未读优先" value="unread_desc" /><el-option label="邮箱地址：A-Z" value="email_asc" /><el-option label="邮箱地址：Z-A" value="email_desc" /></el-select>

@@ -97,7 +97,11 @@ describe('mail workspace workflow regressions', () => {
     pager.vm.$emit('update:page-size', 50); pager.vm.$emit('update:current-page', 1); await flushPromises()
     expect(mailboxApi.list).toHaveBeenCalledTimes(3)
     expect(mailboxApi.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, page_size: 50 }), expect.any(AbortSignal))
-    wrapper.findComponent(UsernameImport).vm.$emit('imported'); await flushPromises(); expect(mailboxApi.list).toHaveBeenCalledTimes(3)
+    expect(wrapper.findComponent(UsernameImport).exists()).toBe(false)
+    wrapper.findComponent(ElDropdown).vm.$emit('command', 'import')
+    await vi.dynamicImportSettled(); await flushPromises()
+    wrapper.findComponent(UsernameImport).vm.$emit('imported')
+    await flushPromises(); expect(mailboxApi.list).toHaveBeenCalledTimes(3)
   })
   it('preserves user settings edits on refresh and only requests account data on opening its tab', async () => {
     wrapper = mount(Settings, mountOptions); await flushPromises()
