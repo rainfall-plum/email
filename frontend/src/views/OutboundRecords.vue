@@ -48,7 +48,7 @@ async function retry(row: OutboundEmail) {
   if (retrying.value !== null) return
   retrying.value = row.id
   try {
-    try { await ElMessageBox.confirm('确认重新尝试发送这封失败邮件？尝试总次数不会重置，最多5次。', '重试确认', { confirmButtonText: '确认重试', cancelButtonText: '取消', type: 'warning' }) } catch { return }
+    try { await ElMessageBox.confirm('确认重新发送？如果记录提示中继接收结果未确认，请先核实对方是否已收到，避免重复投递。尝试次数不会重置。', '重试确认', { confirmButtonText: '确认重试', cancelButtonText: '取消', type: 'warning' }) } catch { return }
     await outboundApi.retry(row.id); ElMessage.success('已加入发送队列'); await load()
     if (dialog.value && detailId.value === row.id) await details(row.id)
   } catch (e) { if (!isAuthFailure(e)) ElMessage.error(getApiErrorMessage(e, '重试失败，请刷新记录后重试')) } finally { retrying.value = null }
