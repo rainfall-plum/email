@@ -582,3 +582,127 @@ def register(page, go, btn, dialog, shot, case, requests, sizes, out):
                 db.commit()
 
     case("matrix-tag-combination-any-all", two_tag_modes)
+
+    def compose_missing_key():
+        from browser_smoke import PASSWORD, USER
+
+        isolated = page.context.browser.new_context(
+            viewport={"width": 390, "height": 844}
+        )
+        try:
+            p = isolated.new_page()
+            base = urlparse(page.url)
+            origin = f"{base.scheme}://{base.netloc}"
+            p.goto(origin + "/login")
+            p.get_by_placeholder("输入管理员用户名").fill(USER)
+            p.get_by_placeholder("输入密码").fill(PASSWORD)
+            p.get_by_role("button", name="登录后台").click()
+            p.wait_for_url("**/dashboard")
+            p.goto(origin + "/outbound/new?sender=1")
+
+            def button(name):
+                return p.get_by_role("button", name=name, exact=True)
+
+            button("提交发送").press("Enter")
+            expect(p.get_by_label("收件人", exact=True)).to_be_focused()
+            expect(p.get_by_label("收件人", exact=True)).to_have_attribute(
+                "aria-invalid", "true"
+            )
+            for label, value in [
+                ("收件人", "fixture@example.org"),
+                ("主题", "合成主题，仅用于回归"),
+                ("纯文本正文", "这是合成正文，不应进入浏览器存储。"),
+            ]:
+                p.get_by_label(label, exact=True).fill(value)
+            posts = []
+
+            def drop(rt):
+                if rt.request.method != "POST":
+                    return rt.continue_()
+                posts.append(rt.request.post_data_json["idempotency_key"])
+                rt.abort("failed")
+
+            p.route("**/api/outbound-emails", drop)
+            button("提交发送").click()
+            expect(button("确认原任务")).to_be_visible()
+            storage = p.evaluate("() => ({...sessionStorage})")
+            assert storage.get("email_pending_submission") == posts[0]
+            assert not any(
+                x in str(storage)
+                for x in ("fixture@example.org", "合成主题", "这是合成正文")
+            )
+            p.reload(wait_until="domcontentloaded")
+            expect(p.get_by_role("heading", name="先确认上一次提交")).to_be_visible()
+            expect(
+                p.get_by_text(re.compile("暂未查到原任务，不代表没有提交成功"))
+            ).to_be_visible()
+            expect(button("提交发送")).to_have_count(0)
+            button("开始新任务").click()
+            prompt = p.get_by_role("dialog", name="开始另一封邮件？")
+            expect(prompt.get_by_text(re.compile("可能重复投递"))).to_be_visible()
+            button("返回检查").click()
+            expect(prompt).not_to_be_visible()
+            expect(button("查询原任务")).to_be_visible()
+            assert len(posts) == 1
+        finally:
+            isolated.close()
+
+    case("matrix-compose-missing-lookup-safe-draft-and-focus", compose_missing_key)
+
+    def relay_warning():
+        from uuid import uuid4
+
+        from app.database.session import SessionLocal
+        from app.models import OutboundEmail
+        from app.services.outbound_service import RELAY_RESULT_UNKNOWN
+
+        title = "合成中继：结果未确认"
+        with SessionLocal() as db:
+            row = OutboundEmail(
+                sender_mailbox_id=1,
+                sender="studio@example.test",
+                recipient="fixture@example.org",
+                subject=title,
+                body_text="合成，不真实投递",
+                status="failed",
+                attempt_count=2,
+                message_id=uuid4().hex + "@example.test",
+                idempotency_key=str(uuid4()),
+                last_error=RELAY_RESULT_UNKNOWN,
+            )
+            db.add(row)
+            db.commit()
+            oid = row.id
+        page.set_viewport_size({"width": 390, "height": 844})
+        try:
+            go("/outbound")
+            target = page.locator("article.outbound-row").filter(has_text=title)
+            expect(target.get_by_text("中继接收未确认", exact=True)).to_be_visible()
+            expect(target.get_by_text("发送失败", exact=True)).to_have_count(0)
+            btn("详情", target).press("Enter")
+            detail = dialog("发送详情")
+            expect(
+                detail.get_by_text(re.compile("中继可能已接收，系统不会自动重试"))
+            ).to_be_visible()
+            shot("matrix-mobile-relay-uncertain-detail")
+            btn("关闭", detail).click()
+            expect(detail).not_to_be_visible()
+            btn("重试", target).press("Enter")
+            confirm = dialog("核实接收结果后再发送")
+            expect(confirm.get_by_text(re.compile("可能产生重复邮件"))).to_be_visible()
+            shot("matrix-mobile-relay-uncertain-retry")
+            btn("取消", confirm).click()
+            expect(confirm).not_to_be_visible()
+            assert not any(
+                m == "POST" and u.endswith(f"/{oid}/retry") for m, u, _ in requests
+            )
+            with SessionLocal() as db:
+                row = db.get(OutboundEmail, oid)
+                assert row.status == "failed" and row.attempt_count == 2
+        finally:
+            page.set_viewport_size({"width": 1440, "height": 900})
+            with SessionLocal() as db:
+                db.delete(db.get(OutboundEmail, oid))
+                db.commit()
+
+    case("matrix-relay-unconfirmed-distinct-and-confirmation", relay_warning)
