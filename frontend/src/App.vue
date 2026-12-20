@@ -6,11 +6,25 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { authApi } from './api'
 import ThemeSwitcher from './components/ThemeSwitcher.vue'
+import RouteLoadFailure from './components/RouteLoadFailure.vue'
+import { routeProfileFailure } from './utils/route-profile-failure'
 import { LOGIN_MESSAGES, synchronizeSession, type LoginReason } from './utils/session'
 
 const route = useRoute()
 const router = useRouter()
 const isLogin = computed(() => route.path === '/login')
+const retryingNavigation = ref(false)
+async function retryNavigation() {
+  const destination = routeProfileFailure.value
+  if (!destination || retryingNavigation.value) return
+  retryingNavigation.value = true
+  try {
+    if (!route.name) await router.replace(destination)
+    else await router.push(destination)
+  } finally {
+    retryingNavigation.value = false
+  }
+}
 const activeMenu = computed(() => route.path === '/outbound/new' ? '/outbound/new' : route.path.startsWith('/outbound') ? '/outbound' : route.path.startsWith('/mailboxes') || route.path.startsWith('/emails') ? '/mailboxes' : route.path)
 const mobileNavOpen = ref(false)
 const drawer = ref<HTMLElement>()
@@ -69,7 +83,10 @@ onBeforeUnmount(() => { viewport?.removeEventListener('change', sizeChanged); wi
 </script>
 
 <template>
-  <router-view v-if="isLogin" />
+  <div v-if="routeProfileFailure && (!route.name || isLogin)" class="route-failure-standalone">
+    <RouteLoadFailure :retrying="retryingNavigation" @retry="retryNavigation" />
+  </div>
+  <router-view v-else-if="isLogin" />
   <div v-else class="app-shell">
     <a class="skip-link" href="#main-content">跳转到主要内容</a>
     <aside id="main-navigation" ref="drawer" class="side-panel" :class="{ 'is-mobile-open': mobileNavOpen }" :inert="compact && !mobileNavOpen" @keydown="onMenuKey">
@@ -87,7 +104,14 @@ onBeforeUnmount(() => { viewport?.removeEventListener('change', sizeChanged); wi
         <div class="topbar-title"><button ref="menuButton" class="mobile-menu-button quiet-button" type="button" aria-controls="main-navigation" :aria-expanded="mobileNavOpen" aria-label="打开主导航" @click="openMenu"><el-icon><Menu /></el-icon></button><span>邮箱工作台</span></div>
         <ThemeSwitcher />
       </header>
-      <main id="main-content" class="content-area" tabindex="-1"><router-view /></main>
+      <main id="main-content" class="content-area" tabindex="-1">
+        <RouteLoadFailure v-if="routeProfileFailure" :retrying="retryingNavigation" @retry="retryNavigation" />
+        <router-view />
+      </main>
     </div>
   </div>
 </template>
+
+<style scoped>
+.route-failure-standalone { max-inline-size: 560px; margin: 40px auto; padding-inline: 16px; }
+</style>
